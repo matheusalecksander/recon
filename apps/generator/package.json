@@ -1,0 +1,12 @@
+{
+  "name": "@recon/generator",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "generate": "node src/main.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@recon/core": "workspace:*"
+  }
+}

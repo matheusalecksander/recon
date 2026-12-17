@@ -16,6 +16,8 @@ pnpm --filter @recon/api dev      # http://localhost:3000/health
 pnpm --filter @recon/worker dev
 ```
 
+Sample data (100k rows, seeded, with an answer key): `pnpm generate --sales 100000 --seed 42 --out data/`. Formats: [docs/file-formats.md](docs/file-formats.md).
+
 ## Scripts
 
 | Script                  | What it does                                  |
