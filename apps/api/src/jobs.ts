@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import type { S3Client } from '@aws-sdk/client-s3';
 import { HeadObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import type { SQSClient } from '@aws-sdk/client-sqs';
@@ -8,8 +9,10 @@ import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { z } from 'zod';
 import { contractSchema } from './contract.ts';
+import { CSV_HEADER, csvLine, type DiscrepancyCsvRow } from './csv.ts';
 
 const UPLOAD_URL_TTL_SECONDS = 15 * 60;
+const CSV_PAGE_SIZE = 5000;
 
 interface Deps {
   app: FastifyInstance;
@@ -89,16 +92,17 @@ export function addJobRoutes({ app, pool, s3, sqs, config }: Deps) {
     return job ? present(job) : reply.code(404).send({ error: 'not_found' });
   });
 
+  const typeParam = z
+    .enum([
+      'missing_credit',
+      'amount_mismatch',
+      'fee_above_contract',
+      'duplicate_credit',
+      'unexpected_credit',
+    ])
+    .optional();
   const pageQuery = z.object({
-    type: z
-      .enum([
-        'missing_credit',
-        'amount_mismatch',
-        'fee_above_contract',
-        'duplicate_credit',
-        'unexpected_credit',
-      ])
-      .optional(),
+    type: typeParam,
     limit: z.coerce.number().int().min(1).max(500).default(100),
     cursor: z
       .string()
@@ -140,6 +144,55 @@ export function addJobRoutes({ app, pool, s3, sqs, config }: Deps) {
         items,
         nextCursor: rows.length > limit ? items[limit - 1]?.id : null,
       };
+    },
+  );
+
+  // Streams the report: one keyset page (5,000 rows) at a time, so memory stays flat and no
+  // transaction or cursor stays open while a slow client downloads.
+  async function* csvChunks(jobId: string, type: string | null) {
+    yield `${CSV_HEADER}\n`;
+    let cursor: string | null = null;
+    for (;;) {
+      const { rows }: { rows: (DiscrepancyCsvRow & { id: string })[] } =
+        await pool.query(
+          `SELECT d.id, d.type, d.nsu, d.installment, d.sales_line, d.bank_line,
+                  d.expected_cents, d.actual_cents,
+                  to_char(s.sale_date, 'YYYY-MM-DD') AS sale_date, s.brand, s.modality,
+                  to_char(s.expected_payment_date, 'YYYY-MM-DD') AS expected_payment_date
+           FROM discrepancies d
+           LEFT JOIN sales s ON s.job_id = d.job_id AND s.line = d.sales_line
+           WHERE d.job_id = $1 AND ($2::text IS NULL OR d.type = $2)
+             AND ($3::bigint IS NULL OR d.id > $3)
+           ORDER BY d.id LIMIT $4`,
+          [jobId, type, cursor, CSV_PAGE_SIZE],
+        );
+      if (!rows.length) return;
+      yield rows.map(csvLine).join('');
+      if (rows.length < CSV_PAGE_SIZE) return;
+      cursor = rows[rows.length - 1]?.id ?? null;
+    }
+  }
+  app.get<{ Params: { id: string } }>(
+    '/jobs/:id/discrepancies.csv',
+    async (req, reply) => {
+      const job = await findOwned(req.params.id, req.user?.id ?? '');
+      if (!job) return reply.code(404).send({ error: 'not_found' });
+      const q = z.object({ type: typeParam }).safeParse(req.query);
+      if (!q.success) {
+        return reply
+          .code(400)
+          .send({ error: 'invalid_query', issues: q.error.issues });
+      }
+      if (job.status !== 'reconciled') {
+        return reply.code(409).send({ error: 'not_reconciled' });
+      }
+      return reply
+        .header('Content-Type', 'text/csv; charset=utf-8')
+        .header(
+          'Content-Disposition',
+          `attachment; filename="recon-${job.id}-discrepancies.csv"`,
+        )
+        .send(Readable.from(csvChunks(job.id, q.data.type ?? null)));
     },
   );
 

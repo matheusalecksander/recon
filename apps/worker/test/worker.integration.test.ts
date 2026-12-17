@@ -17,6 +17,7 @@ import { migrate } from '../../api/src/migrate.ts';
 import { CONTRACT, generate } from '../../generator/src/generate.ts';
 import { ingestChunk } from '../src/ingest.ts';
 import { DISCREPANCY_TYPES, reconcileJob } from '../src/reconcile.ts';
+import { redrive } from '../src/redrive.ts';
 import { runWorker } from '../src/worker.ts';
 
 const config = loadConfig();
@@ -36,7 +37,7 @@ const REASON_TEXT: Record<string, RegExp> = {
 // Runs a worker until `done()` is true, then stops it and waits for it to finish.
 async function withWorker(
   done: () => Promise<boolean>,
-  extra: { visibilityTimeout?: number } = {},
+  extra: { visibilityTimeout?: number; ingest?: typeof ingestChunk } = {},
 ) {
   const ctl = new AbortController();
   const running = runWorker({
@@ -146,6 +147,7 @@ beforeAll(async () => {
     config.SQS_JOBS_QUEUE,
     config.SQS_CHUNKS_QUEUE,
     `${config.SQS_CHUNKS_QUEUE}-dlq`,
+    `${config.SQS_JOBS_QUEUE}-dlq`,
   ]) {
     url[name] = (await sqs.send(new GetQueueUrlCommand({ QueueName: name })))
       .QueueUrl as string;
@@ -314,3 +316,77 @@ test('redelivered reconcile messages change nothing', async () => {
   expect(keysOf(await findings(jobId))).toEqual(keysOf(before.found));
   expect(await count('discrepancies', jobId)).toBe(before.found.length);
 }, 40_000);
+
+const depth = async (name: string) =>
+  Number(
+    (
+      await sqs.send(
+        new GetQueueAttributesCommand({
+          QueueUrl: url[name],
+          AttributeNames: ['ApproximateNumberOfMessages'],
+        }),
+      )
+    ).Attributes?.ApproximateNumberOfMessages,
+  );
+
+test('a job left in splitting by a crashed splitter is finished by a redelivered message', async () => {
+  const { jobId, expected } = await newJob(300, 14);
+  await pool.query("UPDATE jobs SET status = 'splitting' WHERE id = $1", [
+    jobId,
+  ]);
+  await sendTo(config.SQS_JOBS_QUEUE, JSON.stringify({ jobId }));
+  await withWorker(async () => (await getJob(jobId)).status === 'reconciled');
+  expect((await getJob(jobId)).summary.pending).toEqual(expected.pending);
+}, 40_000);
+
+test('redrive moves up to --max messages back, reports the jobs, and keeps malformed ones', async () => {
+  const dlq = `${config.SQS_JOBS_QUEUE}-dlq`;
+  const [a, b] = [crypto.randomUUID(), crypto.randomUUID()];
+  for (const body of [{ jobId: a }, { jobId: b, step: 'reconcile' }])
+    await sendTo(dlq, JSON.stringify(body));
+  await sendTo(dlq, '{not json');
+
+  const first = await redrive(sqs, config.SQS_JOBS_QUEUE, 2);
+  expect(first.moved).toBe(2);
+  const rest = await redrive(sqs, config.SQS_JOBS_QUEUE);
+  expect(rest.moved).toBe(1);
+  expect([...first.jobIds, ...rest.jobIds].sort()).toEqual([a, b].sort());
+  expect(await depth(dlq)).toBe(0);
+  expect(await depth(config.SQS_JOBS_QUEUE)).toBe(3);
+}, 30_000);
+
+test('a batch that fails on every attempt lands in the dead-letter queue and redrive completes the job', async () => {
+  const { jobId, expected } = await newJob(3000, 15);
+  await sendTo(config.SQS_JOBS_QUEUE, JSON.stringify({ jobId }));
+
+  // The fault: the first sales batch always fails, as a bug or an outage would.
+  const faulty: typeof ingestChunk = (p, chunk, cb) => {
+    if (chunk.file === 'sales' && chunk.firstLine === 2)
+      throw new Error('injected fault');
+    return ingestChunk(p, chunk, cb);
+  };
+  const dlq = `${config.SQS_CHUNKS_QUEUE}-dlq`;
+  await withWorker(async () => (await depth(dlq)) === 1, {
+    visibilityTimeout: 1,
+    ingest: faulty,
+  });
+  // Everything else was stored, but the job cannot be ingested without the failed batch.
+  const stuck = await getJob(jobId);
+  expect(stuck.status).toBe('processing');
+  expect(stuck.processed_sales + stuck.invalid_sales).toBeLessThan(
+    stuck.total_sales,
+  );
+
+  const r = await redrive(sqs, config.SQS_CHUNKS_QUEUE);
+  expect(r).toEqual({ moved: 1, jobIds: [jobId] });
+  await withWorker(async () => (await getJob(jobId)).status === 'reconciled');
+
+  const job = await getJob(jobId);
+  expect(keysOf(await findings(jobId))).toEqual(keysOf(expected.divergences));
+  expect(job.summary.pending).toEqual(expected.pending);
+  for (const t of DISCREPANCY_TYPES) {
+    expect(job.summary.discrepancies[t].count).toBe(
+      t === 'unexpected_credit' ? 0 : expected.counts[t],
+    );
+  }
+}, 60_000);

@@ -61,6 +61,23 @@ curl -H "$AUTH" "localhost:3000/jobs/$ID/discrepancies?type=missing_credit&limit
 curl -H "$AUTH" "localhost:3000/jobs/$ID/discrepancies?cursor=<nextCursor>"             # limit up to 500
 ```
 
+The full report is a CSV (`;` separator and decimal comma, like the input files), streamed so even 100k findings download in well under a second. It answers `409` until the job is `reconciled`. Columns: `type`, `nsu`, `installment`, `sales_line`, `bank_line`, `sale_date`, `brand`, `modality`, `expected_payment_date`, `expected_amount`, `actual_amount`, `difference` ([ADR 9](docs/adr/0009-csv-report-and-dlq-redrive.md)):
+
+```sh
+curl -H "$AUTH" -o report.csv "localhost:3000/jobs/$ID/discrepancies.csv"
+curl -H "$AUTH" -o missing.csv "localhost:3000/jobs/$ID/discrepancies.csv?type=missing_credit"
+```
+
+## Failed messages
+
+A message that fails 3 times moves to `jobs-dlq` or `chunks-dlq`, and its job stays in `processing`. After fixing the cause, put the messages back (the worker must be running to process them); the command prints how many moved and which jobs they belong to:
+
+```sh
+pnpm redrive chunks            # or: pnpm redrive jobs --max 10
+```
+
+Reprocessing is safe because writes are idempotent ([ADR 9](docs/adr/0009-csv-report-and-dlq-redrive.md)).
+
 ## Scripts
 
 | Script                  | What it does                                  |
@@ -69,6 +86,7 @@ curl -H "$AUTH" "localhost:3000/jobs/$ID/discrepancies?cursor=<nextCursor>"     
 | `pnpm lint`             | Biome check                                   |
 | `pnpm typecheck`        | `tsc --noEmit` in every package               |
 | `pnpm migrate`          | Apply SQL migrations (`apps/api/migrations`)  |
+| `pnpm redrive`          | Move dead-lettered messages back to the queue |
 | `pnpm test`             | Unit tests                                    |
 | `pnpm test:integration` | Integration tests (needs `docker compose up`) |
 

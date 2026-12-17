@@ -204,3 +204,82 @@ test('lists discrepancies with cursor pagination, a type filter and owner isolat
   ).json();
   expect(detail).toMatchObject({ summary: null, reconciledAt: null });
 });
+
+test('downloads the discrepancy report as a streamed CSV', async () => {
+  const job = await createJob();
+  const pool = new pg.Pool({ connectionString: config.DATABASE_URL });
+  try {
+    // Enough rows for several export pages (5,000 each); sales exist for the odd lines only.
+    await pool.query(
+      `INSERT INTO sales (job_id, line, sale_date, nsu, authorization_code, brand, modality,
+         gross_cents, fee_cents, net_cents, installment, installments, expected_payment_date, merchant_cnpj)
+       SELECT $1, n + 1, '2026-05-01', lpad(n::text, 6, '0'), '1', 'visa', 'credit',
+              110, 10, 100, 1, 1, '2026-05-31', '11444777000161'
+       FROM generate_series(1, 12000, 2) n`,
+      [job.id],
+    );
+    await pool.query(
+      `INSERT INTO discrepancies (job_id, type, nsu, installment, sales_line, bank_line, expected_cents, actual_cents)
+       SELECT $1, CASE WHEN n % 3 = 0 THEN 'missing_credit' ELSE 'amount_mismatch' END,
+              lpad(n::text, 6, '0'), 1, n + 1, n + 1, 100, CASE WHEN n % 3 = 0 THEN NULL ELSE 90 END
+       FROM generate_series(1, 12000) n`,
+      [job.id],
+    );
+    const url = `/jobs/${job.id}/discrepancies.csv`;
+    expect((await app.inject({ url, headers: alice })).statusCode).toBe(409);
+    expect((await app.inject({ url, headers: alice })).json()).toEqual({
+      error: 'not_reconciled',
+    });
+    await pool.query("UPDATE jobs SET status = 'reconciled' WHERE id = $1", [
+      job.id,
+    ]);
+
+    const res = await app.inject({ url, headers: alice });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-type']).toBe('text/csv; charset=utf-8');
+    expect(res.headers['content-disposition']).toBe(
+      `attachment; filename="recon-${job.id}-discrepancies.csv"`,
+    );
+    const lines = res.body.trimEnd().split('\n');
+    expect(lines[0]).toBe(
+      'type;nsu;installment;sales_line;bank_line;sale_date;brand;modality;expected_payment_date;expected_amount;actual_amount;difference',
+    );
+    // The JSON route is the reference for the row count.
+    let jsonTotal = 0;
+    let cursor: string | null = null;
+    do {
+      const page: { items: unknown[]; nextCursor: string | null } = (
+        await app.inject({
+          url: `/jobs/${job.id}/discrepancies?limit=500${cursor ? `&cursor=${cursor}` : ''}`,
+          headers: alice,
+        })
+      ).json();
+      jsonTotal += page.items.length;
+      cursor = page.nextCursor;
+    } while (cursor);
+    expect(lines.length - 1).toBe(jsonTotal);
+    expect(lines).toHaveLength(12001); // header + 12,000 rows, across three pages
+    expect(lines[1]).toBe(
+      'amount_mismatch;000001;1;2;2;2026-05-01;visa;credit;2026-05-31;1,00;0,90;-0,10',
+    );
+    // No sale on odd lines, so the sales columns stay empty.
+    expect(lines[2]).toBe('amount_mismatch;000002;1;3;3;;;;;1,00;0,90;-0,10');
+
+    const filtered = await app.inject({
+      url: `${url}?type=missing_credit`,
+      headers: alice,
+    });
+    const fl = filtered.body.trimEnd().split('\n');
+    expect(fl).toHaveLength(4001);
+    expect(fl.slice(1).every((l) => l.startsWith('missing_credit;'))).toBe(
+      true,
+    );
+    expect(
+      (await app.inject({ url: `${url}?type=nope`, headers: alice }))
+        .statusCode,
+    ).toBe(400);
+    expect((await app.inject({ url, headers: bob })).statusCode).toBe(404);
+  } finally {
+    await pool.end();
+  }
+}, 40_000);
