@@ -1,0 +1,131 @@
+import type { S3Client } from '@aws-sdk/client-s3';
+import { HeadObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
+import type { SQSClient } from '@aws-sdk/client-sqs';
+import { GetQueueUrlCommand, SendMessageCommand } from '@aws-sdk/client-sqs';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import type { loadConfig } from '@recon/core';
+import type { FastifyInstance } from 'fastify';
+import type pg from 'pg';
+import { z } from 'zod';
+import { contractSchema } from './contract.ts';
+
+const UPLOAD_URL_TTL_SECONDS = 15 * 60;
+
+interface Deps {
+  app: FastifyInstance;
+  pool: pg.Pool;
+  s3: S3Client;
+  sqs: SQSClient;
+  config: ReturnType<typeof loadConfig>;
+}
+
+export function addJobRoutes({ app, pool, s3, sqs, config }: Deps) {
+  const present = (j: Record<string, Date | string | null>) => ({
+    id: j.id,
+    status: j.status,
+    createdAt: j.created_at,
+    queuedAt: j.queued_at,
+  });
+  // Another user's job is a 404, never a 403, so ids do not leak.
+  const findOwned = async (id: string, ownerId: string) =>
+    z.uuid().safeParse(id).success
+      ? (
+          await pool.query(
+            'SELECT * FROM jobs WHERE id = $1 AND owner_id = $2',
+            [id, ownerId],
+          )
+        ).rows[0]
+      : undefined;
+
+  app.post('/jobs', async (req, reply) => {
+    const body = z.object({ contract: contractSchema }).safeParse(req.body);
+    if (!body.success) {
+      return reply
+        .code(400)
+        .send({ error: 'invalid_body', issues: body.error.issues });
+    }
+    const id = crypto.randomUUID();
+    const keys = { sales: `jobs/${id}/sales.csv`, bank: `jobs/${id}/bank.csv` };
+    await pool.query(
+      `INSERT INTO jobs (id, owner_id, status, contract, sales_key, bank_key)
+       VALUES ($1, $2, 'awaiting_upload', $3, $4, $5)`,
+      [id, req.user?.id, body.data.contract, keys.sales, keys.bank],
+    );
+    const sign = async (Key: string) => ({
+      key: Key,
+      url: await getSignedUrl(
+        s3,
+        new PutObjectCommand({ Bucket: config.S3_BUCKET, Key }),
+        { expiresIn: UPLOAD_URL_TTL_SECONDS },
+      ),
+    });
+    return reply.code(201).send({
+      id,
+      status: 'awaiting_upload',
+      uploads: { sales: await sign(keys.sales), bank: await sign(keys.bank) },
+    });
+  });
+
+  app.get<{ Params: { id: string } }>('/jobs/:id', async (req, reply) => {
+    const job = await findOwned(req.params.id, req.user?.id ?? '');
+    return job ? present(job) : reply.code(404).send({ error: 'not_found' });
+  });
+
+  let queueUrl: string | undefined;
+  app.post<{ Params: { id: string } }>(
+    '/jobs/:id/start',
+    async (req, reply) => {
+      const job = await findOwned(req.params.id, req.user?.id ?? '');
+      if (!job) return reply.code(404).send({ error: 'not_found' });
+      if (job.status === 'queued') return present(job);
+
+      for (const [name, Key] of [
+        ['sales', job.sales_key],
+        ['bank', job.bank_key],
+      ]) {
+        try {
+          await s3.send(
+            new HeadObjectCommand({ Bucket: config.S3_BUCKET, Key }),
+          );
+        } catch (err) {
+          if ((err as { name?: string }).name !== 'NotFound') throw err;
+          return reply.code(409).send({ error: 'missing_upload', file: name });
+        }
+      }
+
+      // The UPDATE takes the row lock and the publish happens before COMMIT: a concurrent
+      // start waits, then matches no row and publishes nothing. If the publish fails the
+      // transaction rolls back and the job stays awaiting_upload, so the client can retry.
+      // Crash between publish and COMMIT can duplicate the message; consumers must be idempotent.
+      const db = await pool.connect();
+      try {
+        await db.query('BEGIN');
+        const { rows } = await db.query(
+          `UPDATE jobs SET status = 'queued', queued_at = now()
+           WHERE id = $1 AND status = 'awaiting_upload' RETURNING *`,
+          [job.id],
+        );
+        if (rows[0]) {
+          queueUrl ??= (
+            await sqs.send(
+              new GetQueueUrlCommand({ QueueName: config.SQS_JOBS_QUEUE }),
+            )
+          ).QueueUrl;
+          await sqs.send(
+            new SendMessageCommand({
+              QueueUrl: queueUrl,
+              MessageBody: JSON.stringify({ jobId: job.id }),
+            }),
+          );
+        }
+        await db.query('COMMIT');
+        return present(rows[0] ?? (await findOwned(job.id, job.owner_id)));
+      } catch (err) {
+        await db.query('ROLLBACK');
+        throw err;
+      } finally {
+        db.release();
+      }
+    },
+  );
+}
