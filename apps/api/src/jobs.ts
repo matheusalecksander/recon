@@ -19,33 +19,41 @@ interface Deps {
   config: ReturnType<typeof loadConfig>;
 }
 
+export const presentJob = (j: Record<string, unknown>) => ({
+  id: j.id,
+  status: j.status,
+  createdAt: j.created_at,
+  queuedAt: j.queued_at,
+  ingestedAt: j.ingested_at,
+  reconciledAt: j.reconciled_at,
+  summary: j.summary,
+  failureReason: j.failure_reason,
+  totals: { sales: j.total_sales, bank: j.total_bank },
+  processed: {
+    sales: j.processed_sales,
+    bank: j.processed_bank,
+    invalid: { sales: j.invalid_sales, bank: j.invalid_bank },
+  },
+});
+// Another user's job is a 404, never a 403, so ids do not leak.
+export const findOwnedJob = async (
+  pool: pg.Pool,
+  id: string,
+  ownerId: string,
+) =>
+  z.uuid().safeParse(id).success
+    ? (
+        await pool.query('SELECT * FROM jobs WHERE id = $1 AND owner_id = $2', [
+          id,
+          ownerId,
+        ])
+      ).rows[0]
+    : undefined;
+
 export function addJobRoutes({ app, pool, s3, sqs, config }: Deps) {
-  const present = (j: Record<string, unknown>) => ({
-    id: j.id,
-    status: j.status,
-    createdAt: j.created_at,
-    queuedAt: j.queued_at,
-    ingestedAt: j.ingested_at,
-    reconciledAt: j.reconciled_at,
-    summary: j.summary,
-    failureReason: j.failure_reason,
-    totals: { sales: j.total_sales, bank: j.total_bank },
-    processed: {
-      sales: j.processed_sales,
-      bank: j.processed_bank,
-      invalid: { sales: j.invalid_sales, bank: j.invalid_bank },
-    },
-  });
-  // Another user's job is a 404, never a 403, so ids do not leak.
-  const findOwned = async (id: string, ownerId: string) =>
-    z.uuid().safeParse(id).success
-      ? (
-          await pool.query(
-            'SELECT * FROM jobs WHERE id = $1 AND owner_id = $2',
-            [id, ownerId],
-          )
-        ).rows[0]
-      : undefined;
+  const present = presentJob;
+  const findOwned = (id: string, ownerId: string) =>
+    findOwnedJob(pool, id, ownerId);
 
   app.post('/jobs', async (req, reply) => {
     const body = z.object({ contract: contractSchema }).safeParse(req.body);

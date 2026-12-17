@@ -2,7 +2,7 @@
 
 Asynchronous reconciliation of card transactions: acquirer file vs. bank statement (up to 100k rows).
 
-Status: work in progress. Upload, ingestion and matching work.
+Status: work in progress. Upload, ingestion, matching and live progress work.
 
 ## Run locally
 
@@ -35,6 +35,22 @@ curl -H "$AUTH" localhost:3000/jobs/$(jq -r .id job.json)   # poll until status 
 ```
 
 With the worker running, the job goes `queued`, `splitting`, `processing`, `ingested`, `matching`, `reconciled` (or `failed`, with `failureReason`, for example a wrong header). `totals` and `processed` in the response show the progress; rows that fail validation are counted in `processed.invalid` and stored in `row_errors` with the reason. Matching rules: [ADR 7](docs/adr/0007-reconciliation-rules.md). On a laptop, 100k sales plus their credits go from `start` to `reconciled` in about 2.5 seconds with one worker process. `WORKER_CONCURRENCY` (default 4) sets how many messages each queue loop handles at once.
+
+## Live progress
+
+Instead of polling, open a WebSocket on the job: `ws://localhost:3000/jobs/:id/events`. Browsers cannot set headers on a WebSocket, so the first message must be the token (no message within 5 seconds closes the socket with code `4401`; a job that is not yours or does not exist closes with `4404`). The server sends a `snapshot` (same shape as `GET /jobs/:id`), then a `progress` event on every change of status or counters, and closes with `1000` after `reconciled` or `failed`. Events are at most once, so after a reconnect rely on the new snapshot ([ADR 8](docs/adr/0008-real-time-progress-with-listen-notify.md)).
+
+```sh
+ID=$(jq -r .id job.json)
+# create and upload as above, then in a second terminal start the job while this runs:
+node -e '
+const ws = new WebSocket(`ws://localhost:3000/jobs/${process.argv[1]}/events`);
+ws.onopen = () => ws.send(JSON.stringify({ token: "alice-dev-token" }));
+ws.onmessage = (e) => console.log(e.data);
+ws.onclose = (e) => console.log("closed", e.code);
+' "$ID"
+# or: npx wscat -c ws://localhost:3000/jobs/$ID/events, then paste {"token":"alice-dev-token"}
+```
 
 ## Result
 
