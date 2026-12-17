@@ -1,42 +1,105 @@
+import type { S3Client } from '@aws-sdk/client-s3';
 import {
   DeleteMessageCommand,
   GetQueueUrlCommand,
+  type Message,
   ReceiveMessageCommand,
   type SQSClient,
 } from '@aws-sdk/client-sqs';
+import type { loadConfig } from '@recon/core';
+import type pg from 'pg';
 import type { Logger } from 'pino';
+import { z } from 'zod';
+import { chunkSchema, ingestChunk } from './ingest.ts';
+import { splitJob } from './splitter.ts';
 
-// Long-polls until `signal` aborts; the in-flight message is always finished first.
+const jobMessageSchema = z.object({ jobId: z.uuid() });
+
+// Consumes the `jobs` queue (splitter) and the `chunks` queue (batches) in one process.
+// Long-polls until `signal` aborts; messages in flight are always finished first.
+// A message is deleted only after it was handled. Any error, including a malformed body,
+// leaves it in the queue: it reappears after the visibility timeout and, after the queue's
+// max receive count, SQS moves it to the dead-letter queue.
 export async function runWorker(opts: {
   sqs: SQSClient;
-  queueName: string;
+  s3: S3Client;
+  pool: pg.Pool;
+  config: ReturnType<typeof loadConfig>;
   log: Logger;
   signal: AbortSignal;
   waitSeconds?: number;
+  // Only for tests; unset keeps the queue's own default (60 s).
+  visibilityTimeout?: number;
 }) {
-  const { sqs, queueName, log, signal, waitSeconds = 10 } = opts;
-  const { QueueUrl } = await sqs.send(
-    new GetQueueUrlCommand({ QueueName: queueName }),
-  );
+  const { sqs, s3, pool, config, log, signal, waitSeconds = 10 } = opts;
 
-  while (!signal.aborted) {
-    const { Messages = [] } = await sqs
-      .send(
-        new ReceiveMessageCommand({
-          QueueUrl,
-          MaxNumberOfMessages: 10,
-          WaitTimeSeconds: waitSeconds,
+  const jobs = async (m: Message) => {
+    const { jobId } = jobMessageSchema.parse(JSON.parse(m.Body ?? ''));
+    await splitJob(
+      {
+        pool,
+        s3,
+        sqs,
+        bucket: config.S3_BUCKET,
+        chunksQueue: config.SQS_CHUNKS_QUEUE,
+      },
+      jobId,
+    );
+  };
+  const chunks = async (m: Message) =>
+    ingestChunk(pool, chunkSchema.parse(JSON.parse(m.Body ?? '')));
+
+  // Each queue gets its own loop, so a long split never starves batch processing.
+  await Promise.all([
+    poll(config.SQS_JOBS_QUEUE, jobs),
+    poll(config.SQS_CHUNKS_QUEUE, chunks),
+  ]);
+
+  async function poll(
+    queueName: string,
+    handle: (m: Message) => Promise<void>,
+  ) {
+    const { QueueUrl } = await sqs.send(
+      new GetQueueUrlCommand({ QueueName: queueName }),
+    );
+    while (!signal.aborted) {
+      const { Messages = [] } = await sqs
+        .send(
+          new ReceiveMessageCommand({
+            QueueUrl,
+            // Never hold more messages than we can work on, or idle ones would time out.
+            MaxNumberOfMessages: Math.min(10, config.WORKER_CONCURRENCY),
+            WaitTimeSeconds: waitSeconds,
+            VisibilityTimeout: opts.visibilityTimeout,
+          }),
+          { abortSignal: signal },
+        )
+        .catch((err) => {
+          if (signal.aborted) return { Messages: [] };
+          throw err;
+        });
+      await Promise.all(
+        Messages.map(async (m) => {
+          try {
+            await handle(m);
+            await sqs.send(
+              new DeleteMessageCommand({
+                QueueUrl,
+                ReceiptHandle: m.ReceiptHandle,
+              }),
+            );
+          } catch (err) {
+            log.error(
+              {
+                err,
+                queue: queueName,
+                messageId: m.MessageId,
+                body: m.Body?.slice(0, 200),
+              },
+              'message failed, left for redelivery',
+            );
+          }
         }),
-        { abortSignal: signal },
-      )
-      .catch((err) => {
-        if (signal.aborted) return { Messages: [] };
-        throw err;
-      });
-    for (const m of Messages) {
-      log.info({ messageId: m.MessageId, body: m.Body }, 'message received');
-      await sqs.send(
-        new DeleteMessageCommand({ QueueUrl, ReceiptHandle: m.ReceiptHandle }),
       );
     }
   }

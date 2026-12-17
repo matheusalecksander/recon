@@ -16,6 +16,8 @@ export default defineConfig({
           name: 'integration',
           include: ['{apps,packages}/*/test/**/*.integration.test.ts'],
           env: { ...loadEnv() },
+          // Test files share the SQS queues and drain/purge them, so they cannot overlap.
+          fileParallelism: false,
           // Draining the queue long-polls for a second at a time; 5s is too tight on a cold stack.
           testTimeout: 20_000,
         },

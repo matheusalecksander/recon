@@ -1,36 +1,228 @@
-import { GetQueueUrlCommand, SendMessageCommand } from '@aws-sdk/client-sqs';
-import { createSqs, loadConfig } from '@recon/core';
+import { mkdtemp, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PutObjectCommand } from '@aws-sdk/client-s3';
+import {
+  GetQueueUrlCommand,
+  PurgeQueueCommand,
+  ReceiveMessageCommand,
+  SendMessageCommand,
+} from '@aws-sdk/client-sqs';
+import { createS3, createSqs, loadConfig } from '@recon/core';
+import pg from 'pg';
 import { pino } from 'pino';
-import { expect, test } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
+import { migrate } from '../../api/src/migrate.ts';
+import { generate } from '../../generator/src/generate.ts';
+import { ingestChunk } from '../src/ingest.ts';
 import { runWorker } from '../src/worker.ts';
 
-test('worker consumes a message sent to the chunks queue', async () => {
-  const { SQS_CHUNKS_QUEUE: queueName } = loadConfig();
-  const sqs = createSqs();
-  const { QueueUrl } = await sqs.send(
-    new GetQueueUrlCommand({ QueueName: queueName }),
-  );
-  const body = `hello-${Date.now()}`;
-  await sqs.send(new SendMessageCommand({ QueueUrl, MessageBody: body }));
+const config = loadConfig();
+const sqs = createSqs();
+const s3 = createS3();
+const pool = new pg.Pool({ connectionString: config.DATABASE_URL });
+const log = pino({ level: process.env.LOG ?? 'silent' });
+const ALICE = '00000000-0000-4000-8000-00000000a11c';
+const url: Record<string, string> = {};
 
-  const lines: string[] = [];
-  const log = pino(
-    { level: 'info' },
-    { write: (s: string) => void lines.push(s) },
-  );
+const REASON_TEXT: Record<string, RegExp> = {
+  invalid_cnpj: /merchant_cnpj/,
+  impossible_date: /real date/,
+  net_mismatch: /net_amount must equal/,
+};
+
+// Runs a worker until `done()` is true, then stops it and waits for it to finish.
+async function withWorker(
+  done: () => Promise<boolean>,
+  extra: { visibilityTimeout?: number } = {},
+) {
   const ctl = new AbortController();
-  const done = runWorker({
+  const running = runWorker({
     sqs,
-    queueName,
+    s3,
+    pool,
+    config,
     log,
     signal: ctl.signal,
     waitSeconds: 1,
+    ...extra,
   });
+  try {
+    await expect.poll(done, { timeout: 25_000, interval: 200 }).toBe(true);
+  } finally {
+    ctl.abort();
+    await running;
+    // An aborted long poll can still be open server side and swallow the next test's message.
+    await new Promise((r) => setTimeout(r, 1200));
+  }
+}
 
-  await expect
-    .poll(() => lines.some((l) => l.includes(body)), { timeout: 10_000 })
-    .toBe(true);
-  ctl.abort();
-  await done;
+async function newJob(sales: number, seed: number) {
+  const dir = await mkdtemp(join(tmpdir(), 'recon-'));
+  const expected = await generate({
+    sales,
+    seed,
+    out: dir,
+    errorRate: 0.02,
+    invalidRate: 0.03,
+  });
+  const jobId = crypto.randomUUID();
+  const files: Record<string, string> = {};
+  for (const f of ['sales', 'bank']) {
+    const Key = `jobs/${jobId}/${f}.csv`;
+    const body = await readFile(join(dir, `${f}.csv`));
+    await s3.send(
+      new PutObjectCommand({ Bucket: config.S3_BUCKET, Key, Body: body }),
+    );
+    files[f] = body.toString();
+  }
+  await pool.query(
+    `INSERT INTO jobs (id, owner_id, status, contract, sales_key, bank_key, queued_at)
+     VALUES ($1, $2, 'queued', '{}', $3, $4, now())`,
+    [jobId, ALICE, `jobs/${jobId}/sales.csv`, `jobs/${jobId}/bank.csv`],
+  );
+  return { jobId, expected, files };
+}
+
+const dataLines = (csv: string) => csv.trimEnd().split('\n').length - 1;
+const sendTo = (name: string, body: string) =>
+  sqs.send(new SendMessageCommand({ QueueUrl: url[name], MessageBody: body }));
+const getJob = async (id: string) =>
+  (await pool.query('SELECT * FROM jobs WHERE id = $1', [id])).rows[0];
+const count = async (table: string, id: string) =>
+  Number(
+    (await pool.query(`SELECT count(*) FROM ${table} WHERE job_id = $1`, [id]))
+      .rows[0].count,
+  );
+
+async function expectIngested(
+  jobId: string,
+  files: Record<string, string>,
+  expected: Awaited<ReturnType<typeof generate>>,
+) {
+  const job = await getJob(jobId);
+  const nSales = dataLines(files.sales as string);
+  const nBank = dataLines(files.bank as string);
+  expect(job.status).toBe('ingested');
+  expect(job.ingested_at).not.toBeNull();
+  expect([job.total_sales, job.total_bank]).toEqual([nSales, nBank]);
+  const invalid = expected.invalidRows.length;
+  expect([job.processed_sales, job.invalid_sales]).toEqual([
+    nSales - invalid,
+    invalid,
+  ]);
+  expect([job.processed_bank, job.invalid_bank]).toEqual([nBank, 0]);
+  // Counters agree with what is really stored.
+  expect(await count('sales', jobId)).toBe(nSales - invalid);
+  expect(await count('bank_credits', jobId)).toBe(nBank);
+  expect(await count('row_errors', jobId)).toBe(invalid);
+
+  const errors = (
+    await pool.query(
+      'SELECT file, line, reason FROM row_errors WHERE job_id = $1 ORDER BY line',
+      [jobId],
+    )
+  ).rows;
+  expect(errors.map((e) => [`${e.file}.csv`, e.line])).toEqual(
+    expected.invalidRows.map((r) => [r.file, r.line]),
+  );
+  for (const [i, r] of expected.invalidRows.entries()) {
+    expect(errors[i]?.reason).toMatch(REASON_TEXT[r.reason] as RegExp);
+  }
+}
+
+beforeAll(async () => {
+  await migrate(config.DATABASE_URL);
+  for (const name of [
+    config.SQS_JOBS_QUEUE,
+    config.SQS_CHUNKS_QUEUE,
+    `${config.SQS_CHUNKS_QUEUE}-dlq`,
+  ]) {
+    url[name] = (await sqs.send(new GetQueueUrlCommand({ QueueName: name })))
+      .QueueUrl as string;
+  }
+});
+beforeEach(async () => {
+  for (const QueueUrl of Object.values(url)) {
+    await sqs.send(new PurgeQueueCommand({ QueueUrl }));
+  }
+});
+afterAll(async () => {
+  await pool.end();
+  s3.destroy();
   sqs.destroy();
 });
+
+test('ingests 3000 sales end to end and rejects exactly the planted invalid rows', async () => {
+  const { jobId, expected, files } = await newJob(3000, 7);
+  expect(expected.invalidRows.length).toBeGreaterThan(10);
+  await sendTo(config.SQS_JOBS_QUEUE, JSON.stringify({ jobId }));
+  await withWorker(async () => (await getJob(jobId)).status === 'ingested');
+  await expectIngested(jobId, files, expected);
+}, 40_000);
+
+test('a duplicated job message gives the same result', async () => {
+  const { jobId, expected, files } = await newJob(2500, 8);
+  // Both messages are received together, so two splitters run on the same job.
+  for (let i = 0; i < 2; i++)
+    await sendTo(config.SQS_JOBS_QUEUE, JSON.stringify({ jobId }));
+  await withWorker(async () => (await getJob(jobId)).status === 'ingested');
+  await expectIngested(jobId, files, expected);
+}, 40_000);
+
+test('a redelivered batch adds no rows and no counts', async () => {
+  const { jobId, files } = await newJob(200, 9);
+  const lines = (files.sales as string).split('\n').slice(1, 101);
+  // Totals are left unset, so the job stays in processing.
+  await pool.query("UPDATE jobs SET status = 'processing' WHERE id = $1", [
+    jobId,
+  ]);
+  const chunk = { jobId, file: 'sales' as const, firstLine: 2, lines };
+  await ingestChunk(pool, chunk);
+  const after1 = await getJob(jobId);
+  await ingestChunk(pool, chunk);
+  const after2 = await getJob(jobId);
+  expect(after1.processed_sales + after1.invalid_sales).toBe(100);
+  expect(after2).toEqual(after1);
+  expect(
+    (await count('sales', jobId)) + (await count('row_errors', jobId)),
+  ).toBe(100);
+});
+
+test('a job with a wrong header fails with a reason', async () => {
+  const { jobId } = await newJob(50, 10);
+  await s3.send(
+    new PutObjectCommand({
+      Bucket: config.S3_BUCKET,
+      Key: `jobs/${jobId}/bank.csv`,
+      Body: 'wrong;header\n1;2\n',
+    }),
+  );
+  await sendTo(config.SQS_JOBS_QUEUE, JSON.stringify({ jobId }));
+  await withWorker(async () => (await getJob(jobId)).status === 'failed');
+  expect((await getJob(jobId)).failure_reason).toMatch(
+    /bank\.csv: unexpected header/,
+  );
+});
+
+test('a malformed message ends in the dead-letter queue and the worker keeps working', async () => {
+  await sendTo(config.SQS_CHUNKS_QUEUE, '{not json');
+  const { jobId, expected, files } = await newJob(300, 11);
+  await sendTo(config.SQS_JOBS_QUEUE, JSON.stringify({ jobId }));
+  let dead: string | undefined;
+  await withWorker(
+    async () => {
+      const { Messages = [] } = await sqs.send(
+        new ReceiveMessageCommand({
+          QueueUrl: url[`${config.SQS_CHUNKS_QUEUE}-dlq`],
+          WaitTimeSeconds: 1,
+        }),
+      );
+      dead ??= Messages[0]?.Body;
+      return dead !== undefined && (await getJob(jobId)).status === 'ingested';
+    },
+    { visibilityTimeout: 1 },
+  );
+  expect(dead).toBe('{not json');
+  await expectIngested(jobId, files, expected);
+}, 40_000);
