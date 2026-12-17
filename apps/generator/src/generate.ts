@@ -60,6 +60,8 @@ export function mulberry32(seed: number): () => number {
 
 const EPOCH_2026 = Date.UTC(2026, 0, 1) / 86400000;
 const day = (n: number) => new Date(n * 86400000).toISOString().slice(0, 10);
+// The statement stops here: installments due later get no credit yet and are "pending".
+const STATEMENT_END = day(EPOCH_2026 + 270);
 
 export async function generate(opts: Options) {
   const rng = mulberry32(opts.seed);
@@ -75,11 +77,16 @@ export async function generate(opts: Options) {
   };
 
   const credits: Credit[] = [];
-  const divergences: {
+  // Planted divergences in generation order. Those that need a credit (or its absence) are
+  // confirmed once the statement's last date is known: see `cutoff` below.
+  const plantedAll: {
     type: DivergenceType;
     nsu: string;
     installment: number;
+    payDate: string;
+    paid: boolean;
   }[] = [];
+  const unpaid: { payDate: string; net: number }[] = [];
   const invalidRows: {
     file: 'sales.csv';
     line: number;
@@ -179,7 +186,10 @@ export async function generate(opts: Options) {
         );
 
         // Rows that fail validation never reach the bank in this dataset (no orphan credits).
-        if (!invalid && planted !== 'missing_credit') {
+        const paid =
+          !invalid && planted !== 'missing_credit' && payDate <= STATEMENT_END;
+        if (!invalid && !paid) unpaid.push({ payDate, net });
+        if (paid) {
           let amount = net;
           if (planted === 'amount_mismatch') {
             const delta = int(1, Math.max(1, Math.floor(net * 0.05)));
@@ -194,7 +204,14 @@ export async function generate(opts: Options) {
           credits.push(credit);
           if (planted === 'duplicate_credit') credits.push(credit);
         }
-        if (planted) divergences.push({ type: planted, nsu, installment: k });
+        if (planted)
+          plantedAll.push({
+            type: planted,
+            nsu,
+            installment: k,
+            payDate,
+            paid,
+          });
       }
       if (buf.length >= 1000 || rows >= opts.sales) {
         yield `${buf.join('\n')}\n`;
@@ -241,6 +258,28 @@ export async function generate(opts: Options) {
     `${JSON.stringify(CONTRACT, null, 2)}\n`,
   );
 
+  // Reconciliation's cutoff is the last statement date. A planted missing credit due after it is
+  // only pending; a mismatch or duplicate planted on an unpaid row never happened.
+  const cutoff =
+    credits
+      .map((c) => c.date)
+      .sort()
+      .at(-1) ?? '';
+  const divergences = plantedAll
+    .filter((d) =>
+      d.type === 'fee_above_contract'
+        ? true
+        : d.type === 'missing_credit'
+          ? d.payDate <= cutoff
+          : d.paid,
+    )
+    .map(({ type, nsu, installment }) => ({ type, nsu, installment }));
+  const pendingRows = unpaid.filter((u) => u.payDate > cutoff);
+  const pending = {
+    count: pendingRows.length,
+    cents: pendingRows.reduce((sum, u) => sum + u.net, 0),
+  };
+
   const counts: Record<string, number> = {};
   for (const t of [
     ...DIVERGENCES,
@@ -254,6 +293,8 @@ export async function generate(opts: Options) {
   const expected = {
     seed: opts.seed,
     sales: opts.sales,
+    cutoffDate: cutoff || null,
+    pending,
     counts,
     divergences,
     invalidRows,

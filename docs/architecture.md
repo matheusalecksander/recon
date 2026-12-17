@@ -40,7 +40,7 @@ flowchart LR
 | Web app             | Uploads the two files, shows progress, lists discrepancies, downloads the error report.                                                                                                          |
 | API                 | Creates jobs, issues presigned upload URLs, queues a job when the user starts it ([ADR 4](adr/0004-direct-upload-with-presigned-urls.md)), pushes progress to the job owner over WebSocket.      |
 | Splitter            | Part of the worker process ([ADR 6](adr/0006-splitter-inside-the-worker.md)). Reads each file as a stream and publishes batches of up to 1,000 rows, so no process holds a whole file in memory. |
-| Workers             | One process type consumes both queues: it splits jobs and validates and stores batches. Writes are idempotent, so a redelivered batch never duplicates data.                                     |
+| Workers             | One process type consumes both queues: it splits jobs, validates and stores batches, and reconciles ingested jobs. Writes are idempotent, so a redelivered batch never duplicates data.          |
 | Batch queue and DLQ | Spread batches across workers; batches that keep failing are set aside for inspection and reprocessing.                                                                                          |
 | PostgreSQL          | Transactions, jobs, progress counters and discrepancies; notifies the API when progress changes.                                                                                                 |
 
@@ -52,13 +52,15 @@ stateDiagram-v2
   awaiting_upload --> queued: POST /jobs/:id/start
   queued --> splitting: splitter takes the message
   splitting --> processing: all batches published, totals stored
-  processing --> ingested: stored + rejected rows = total, both files
+  processing --> ingested: stored + rejected rows = total, both files; reconcile message published
+  ingested --> matching: reconcile message
+  matching --> reconciled: discrepancies and summary stored
   splitting --> failed: wrong header, empty file
-  ingested --> [*]
+  reconciled --> [*]
   failed --> [*]
 ```
 
-Every transition is a conditional `UPDATE`, so duplicate messages and concurrent workers cannot apply one twice. A job found in `splitting` again means the first splitter died; the split is redone and idempotent writes absorb the repeats. Matching comes after `ingested`.
+Every transition is a conditional `UPDATE`, so duplicate messages and concurrent workers cannot apply one twice. A job found in `splitting` again means the first splitter died; the split is redone and idempotent writes absorb the repeats. Matching starts when ingestion completes: the same transaction that sets `ingested` publishes `{ jobId, step: 'reconcile' }` on the `jobs` queue. The reconcile step moves `ingested -> matching -> reconciled` in one SQL transaction and can be redelivered safely ([ADR 7](adr/0007-reconciliation-rules.md)).
 
 ## Running locally
 

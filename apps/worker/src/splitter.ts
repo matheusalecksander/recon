@@ -8,7 +8,7 @@ import {
 } from '@aws-sdk/client-sqs';
 import { BANK_HEADER, SALE_HEADER } from '@recon/core/domain';
 import type pg from 'pg';
-import { completeIfDone } from './ingest.ts';
+import { completeJob, type OnIngested } from './ingest.ts';
 import { FileError, splitLines } from './split.ts';
 
 interface Deps {
@@ -17,6 +17,7 @@ interface Deps {
   sqs: SQSClient;
   bucket: string;
   chunksQueue: string;
+  onIngested: OnIngested;
 }
 
 const SEND_PARALLELISM = 10;
@@ -25,7 +26,11 @@ const SEND_PARALLELISM = 10;
 // A redelivery of a job still in `splitting` (the first splitter crashed) redoes the whole
 // split; that is safe because ingestion is idempotent per (job, line).
 export async function splitJob(deps: Deps, jobId: string) {
-  const { pool, s3, sqs, bucket, chunksQueue } = deps;
+  const { pool, s3, sqs, bucket, chunksQueue, onIngested } = deps;
+  // `start` publishes before its COMMIT (ADR 4). The UPDATE below would skip a row whose
+  // committed status is still awaiting_upload instead of waiting, and the job would be lost;
+  // taking the row lock first waits for that commit. Autocommit releases it right away.
+  await pool.query('SELECT 1 FROM jobs WHERE id = $1 FOR UPDATE', [jobId]);
   const { rows } = await pool.query(
     `UPDATE jobs SET status = 'splitting'
      WHERE id = $1 AND status IN ('queued', 'splitting') RETURNING sales_key, bank_key`,
@@ -89,7 +94,7 @@ export async function splitJob(deps: Deps, jobId: string) {
       [jobId, sales, bank],
     );
     // Every batch may already have been stored before the totals were known.
-    await completeIfDone(pool, jobId);
+    await completeJob(pool, jobId, onIngested);
   } catch (err) {
     if (!(err instanceof FileError)) throw err;
     await pool.query(

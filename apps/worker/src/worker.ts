@@ -4,6 +4,7 @@ import {
   GetQueueUrlCommand,
   type Message,
   ReceiveMessageCommand,
+  SendMessageCommand,
   type SQSClient,
 } from '@aws-sdk/client-sqs';
 import type { loadConfig } from '@recon/core';
@@ -11,9 +12,14 @@ import type pg from 'pg';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { chunkSchema, ingestChunk } from './ingest.ts';
+import { reconcileJob } from './reconcile.ts';
 import { splitJob } from './splitter.ts';
 
-const jobMessageSchema = z.object({ jobId: z.uuid() });
+// A message without `step` means split (the original format); `reconcile` runs the matching.
+const jobMessageSchema = z.object({
+  jobId: z.uuid(),
+  step: z.literal('reconcile').optional(),
+});
 
 // Consumes the `jobs` queue (splitter) and the `chunks` queue (batches) in one process.
 // Long-polls until `signal` aborts; messages in flight are always finished first.
@@ -33,8 +39,24 @@ export async function runWorker(opts: {
 }) {
   const { sqs, s3, pool, config, log, signal, waitSeconds = 10 } = opts;
 
+  let jobsUrl: string | undefined;
+  const onIngested = async (jobId: string) => {
+    jobsUrl ??= (
+      await sqs.send(
+        new GetQueueUrlCommand({ QueueName: config.SQS_JOBS_QUEUE }),
+      )
+    ).QueueUrl;
+    await sqs.send(
+      new SendMessageCommand({
+        QueueUrl: jobsUrl,
+        MessageBody: JSON.stringify({ jobId, step: 'reconcile' }),
+      }),
+    );
+  };
+
   const jobs = async (m: Message) => {
-    const { jobId } = jobMessageSchema.parse(JSON.parse(m.Body ?? ''));
+    const { jobId, step } = jobMessageSchema.parse(JSON.parse(m.Body ?? ''));
+    if (step === 'reconcile') return reconcileJob(pool, jobId);
     await splitJob(
       {
         pool,
@@ -42,12 +64,13 @@ export async function runWorker(opts: {
         sqs,
         bucket: config.S3_BUCKET,
         chunksQueue: config.SQS_CHUNKS_QUEUE,
+        onIngested,
       },
       jobId,
     );
   };
   const chunks = async (m: Message) =>
-    ingestChunk(pool, chunkSchema.parse(JSON.parse(m.Body ?? '')));
+    ingestChunk(pool, chunkSchema.parse(JSON.parse(m.Body ?? '')), onIngested);
 
   // Each queue gets its own loop, so a long split never starves batch processing.
   await Promise.all([
