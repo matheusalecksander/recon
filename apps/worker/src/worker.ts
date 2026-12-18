@@ -22,7 +22,8 @@ const jobMessageSchema = z.object({
 });
 
 // Consumes the `jobs` queue (splitter) and the `chunks` queue (batches) in one process.
-// Long-polls until `signal` aborts; messages in flight are always finished first.
+// Long-polls until `signal` aborts; the current long poll and the messages in flight are always
+// finished first, so stopping takes up to `waitSeconds`.
 // A message is deleted only after it was handled. Any error, including a malformed body,
 // leaves it in the queue: it reappears after the visibility timeout and, after the queue's
 // max receive count, SQS moves it to the dead-letter queue.
@@ -97,21 +98,18 @@ export async function runWorker(opts: {
       new GetQueueUrlCommand({ QueueName: queueName }),
     );
     while (!signal.aborted) {
-      const { Messages = [] } = await sqs
-        .send(
-          new ReceiveMessageCommand({
-            QueueUrl,
-            // Never hold more messages than we can work on, or idle ones would time out.
-            MaxNumberOfMessages: Math.min(10, config.WORKER_CONCURRENCY),
-            WaitTimeSeconds: waitSeconds,
-            VisibilityTimeout: opts.visibilityTimeout,
-          }),
-          { abortSignal: signal },
-        )
-        .catch((err) => {
-          if (signal.aborted) return { Messages: [] };
-          throw err;
-        });
+      // Not aborted on shutdown: a long poll cut on the client stays open on the server and takes
+      // the next message, which then waits out the whole visibility timeout. Letting it end costs
+      // up to `waitSeconds` at shutdown, and whatever it returns is handled like any other batch.
+      const { Messages = [] } = await sqs.send(
+        new ReceiveMessageCommand({
+          QueueUrl,
+          // Never hold more messages than we can work on, or idle ones would time out.
+          MaxNumberOfMessages: Math.min(10, config.WORKER_CONCURRENCY),
+          WaitTimeSeconds: waitSeconds,
+          VisibilityTimeout: opts.visibilityTimeout,
+        }),
+      );
       await Promise.all(
         Messages.map(async (m) => {
           try {

@@ -55,8 +55,6 @@ async function withWorker(
   } finally {
     ctl.abort();
     await running;
-    // An aborted long poll can still be open server side and swallow the next test's message.
-    await new Promise((r) => setTimeout(r, 1200));
   }
 }
 
@@ -356,6 +354,34 @@ const depth = async (name: string) =>
       )
     ).Attributes?.ApproximateNumberOfMessages,
   );
+
+// A long poll cut on the client stays open on the server until its wait ends and takes the
+// next message, which then stays invisible for the whole visibility timeout.
+test('a stopped worker leaves no long poll open to swallow the next message', async () => {
+  const ctl = new AbortController();
+  const running = runWorker({
+    sqs,
+    s3,
+    pool,
+    config,
+    log,
+    signal: ctl.signal,
+    waitSeconds: 2,
+  });
+  await new Promise((r) => setTimeout(r, 500)); // both loops are inside a long poll
+  ctl.abort();
+  await running;
+  await sendTo(config.SQS_JOBS_QUEUE, 'sent after the worker stopped');
+  const { Messages = [] } = await sqs.send(
+    new ReceiveMessageCommand({
+      QueueUrl: url[config.SQS_JOBS_QUEUE],
+      WaitTimeSeconds: 3,
+    }),
+  );
+  expect(Messages.map((m) => m.Body)).toEqual([
+    'sent after the worker stopped',
+  ]);
+});
 
 test('a job left in splitting by a crashed splitter is finished by a redelivered message', async () => {
   const { jobId, expected } = await newJob(300, 14);

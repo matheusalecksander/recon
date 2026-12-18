@@ -114,8 +114,6 @@ async function runWorkerUntil(done: Promise<unknown>) {
   } finally {
     ctl.abort();
     await running;
-    // An aborted long poll can still be open server side and swallow the next test's message.
-    await new Promise((r) => setTimeout(r, 1200));
   }
 }
 
