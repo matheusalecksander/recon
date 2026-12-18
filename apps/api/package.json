@@ -4,15 +4,18 @@
   "type": "module",
   "scripts": {
     "dev": "node --env-file=../../.env --watch src/main.ts",
+    "migrate": "node --env-file-if-exists=../../.env src/migrate.ts",
     "start": "node src/main.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1192.0",
     "@aws-sdk/client-sqs": "^3.1192.0",
+    "@aws-sdk/s3-request-presigner": "^3.1191.0",
     "@recon/core": "workspace:*",
     "fastify": "^5.12.10",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/pg": "^8.23.1"

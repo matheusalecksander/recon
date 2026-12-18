@@ -10,6 +10,7 @@
     "format": "biome format --write .",
     "lint": "biome check .",
     "typecheck": "pnpm -r typecheck",
+    "migrate": "pnpm --filter @recon/api migrate",
     "generate": "node apps/generator/src/main.ts",
     "test": "vitest run --project unit",
     "test:integration": "vitest run --project integration"

@@ -3,6 +3,8 @@ import { GetQueueUrlCommand } from '@aws-sdk/client-sqs';
 import { createS3, createSqs, type loadConfig } from '@recon/core';
 import Fastify from 'fastify';
 import pg from 'pg';
+import { addAuth } from './auth.ts';
+import { addJobRoutes } from './jobs.ts';
 
 export function buildApp(config: ReturnType<typeof loadConfig>) {
   const app = Fastify({ logger: process.env.NODE_ENV !== 'test' });
@@ -15,6 +17,8 @@ export function buildApp(config: ReturnType<typeof loadConfig>) {
     s3.destroy();
     sqs.destroy();
   });
+
+  addAuth(app, pool);
 
   app.get('/health', async (_req, reply) => {
     const probes = {
@@ -41,6 +45,8 @@ export function buildApp(config: ReturnType<typeof loadConfig>) {
       .code(ok ? 200 : 503)
       .send({ status: ok ? 'ok' : 'error', checks });
   });
+
+  addJobRoutes({ app, pool, s3, sqs, config });
 
   return app;
 }
