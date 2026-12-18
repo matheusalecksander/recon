@@ -2,7 +2,7 @@
 
 Asynchronous reconciliation of card transactions: acquirer file vs. bank statement (up to 100k rows).
 
-Status: work in progress. Upload, ingestion, matching and live progress work.
+Status: work in progress. Upload, ingestion, matching, live progress and the web app work.
 
 ## Run locally
 
@@ -18,6 +18,18 @@ pnpm --filter @recon/worker dev   # splits, ingests and reconciles started jobs;
 ```
 
 Sample data (100k rows, seeded, with an answer key): `pnpm generate --sales 100000 --seed 42 --out data/`. Formats: [docs/file-formats.md](docs/file-formats.md).
+
+## Web app
+
+With the API and a worker running:
+
+```sh
+pnpm --filter @recon/web dev      # http://localhost:5173
+```
+
+Three screens, in Brazilian Portuguese: start a reconciliation (choose the two files, which are checked in the browser before upload, and type the contract fees or load `contract.json` from the generator), follow it live, and work through the result (totals, charts, a filterable list of what did not match, CSV download). The sidebar switches between the two demo users. Design and decisions: [ADR 10](docs/adr/0010-web-app.md), layout in [docs/design/recon.pen](docs/design/recon.pen).
+
+The rest of this page shows the same flow through the API.
 
 ## Upload flow
 

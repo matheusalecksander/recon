@@ -37,7 +37,7 @@ flowchart LR
 
 | Piece               | Responsibility                                                                                                                                                                                   |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Web app             | Uploads the two files, shows progress, lists discrepancies, downloads the error report.                                                                                                          |
+| Web app             | Uploads the two files, shows progress, lists discrepancies, downloads the error report ([ADR 10](adr/0010-web-app.md)).                                                                          |
 | API                 | Creates jobs, issues presigned upload URLs, queues a job when the user starts it ([ADR 4](adr/0004-direct-upload-with-presigned-urls.md)), pushes progress to the job owner over WebSocket.      |
 | Splitter            | Part of the worker process ([ADR 6](adr/0006-splitter-inside-the-worker.md)). Reads each file as a stream and publishes batches of up to 1,000 rows, so no process holds a whole file in memory. |
 | Workers             | One process type consumes both queues: it splits jobs, validates and stores batches, and reconciles ingested jobs. Writes are idempotent, so a redelivered batch never duplicates data.          |
