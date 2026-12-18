@@ -1,0 +1,67 @@
+name: recon
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: recon
+      POSTGRES_PASSWORD: recon
+      POSTGRES_DB: recon
+    ports: ["5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U recon"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  s3:
+    image: chrislusf/seaweedfs:4.58
+    command: server -s3 -s3.config=/etc/seaweedfs/s3.json -dir=/data
+    volumes:
+      - ./infra/s3.json:/etc/seaweedfs/s3.json:ro
+    ports: ["8333:8333"]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "wget",
+          "-q",
+          "-O",
+          "/dev/null",
+          "http://127.0.0.1:8333/healthz",
+        ]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # One-shot: creates the uploads bucket, then exits.
+  s3-init:
+    image: amazon/aws-cli:2.44.2
+    depends_on:
+      s3: { condition: service_healthy }
+    environment:
+      AWS_ACCESS_KEY_ID: devaccess
+      AWS_SECRET_ACCESS_KEY: devsecret
+      AWS_REGION: us-east-1
+    entrypoint: ["sh", "-c"]
+    command:
+      - aws --endpoint-url http://s3:8333 s3api head-bucket --bucket uploads || aws --endpoint-url http://s3:8333 s3api create-bucket --bucket uploads
+    restart: "no"
+
+  sqs:
+    image: softwaremill/elasticmq-native:1.7.1
+    volumes:
+      - ./infra/elasticmq.conf:/opt/elasticmq.conf:ro
+    ports: ["9324:9324"]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "wget",
+          "-q",
+          "-O",
+          "/dev/null",
+          "http://127.0.0.1:9324/?Action=ListQueues",
+        ]
+      interval: 2s
+      timeout: 3s
+      retries: 30

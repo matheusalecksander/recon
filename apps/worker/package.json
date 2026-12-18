@@ -1,0 +1,15 @@
+{
+  "name": "@recon/worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --env-file=../../.env --watch src/main.ts",
+    "start": "node src/main.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@aws-sdk/client-sqs": "^3.1192.0",
+    "@recon/core": "workspace:*",
+    "pino": "^10.4.0"
+  }
+}
