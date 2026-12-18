@@ -46,7 +46,7 @@ curl -X POST -H "$AUTH" localhost:3000/jobs/$(jq -r .id job.json)/start   # queu
 curl -H "$AUTH" localhost:3000/jobs/$(jq -r .id job.json)   # poll until status is reconciled
 ```
 
-With the worker running, the job goes `queued`, `splitting`, `processing`, `ingested`, `matching`, `reconciled` (or `failed`, with `failureReason`, for example a wrong header). `totals` and `processed` in the response show the progress; rows that fail validation are counted in `processed.invalid` and stored in `row_errors` with the reason. Matching rules: [ADR 7](docs/adr/0007-reconciliation-rules.md). On a laptop, 100k sales plus their credits go from `start` to `reconciled` in about 2.5 seconds with one worker process. `WORKER_CONCURRENCY` (default 4) sets how many messages each queue loop handles at once.
+With the worker running, the job goes `queued`, `splitting`, `processing`, `ingested`, `matching`, `reconciled` (or `failed`, with `failureReason`, for example a wrong header). `totals` and `processed` in the response show the progress; rows that fail validation are counted in `processed.invalid` and stored in `row_errors` with the reason. Matching rules: [ADR 7](docs/adr/0007-reconciliation-rules.md). On a laptop, 100k sales plus their credits go from `start` to `reconciled` in about 2 seconds with one worker process ([Performance](#performance)). `WORKER_CONCURRENCY` (default 4) sets how many messages each queue loop handles at once.
 
 ## Live progress
 
@@ -100,8 +100,21 @@ Reprocessing is safe because writes are idempotent ([ADR 9](docs/adr/0009-csv-re
 | `apps/worker`    | Queue consumer: `split`, `ingest`, `reconcile`, `redrive`                       |
 | `apps/web`       | React app: `features`, `shell`, `lib`                                           |
 | `apps/generator` | Sample data with an answer key                                                  |
+| `apps/bench`     | Benchmark and crash test against the answer key                                 |
 
 Why it is organized this way, and why there is no ORM: [ADR 11](docs/adr/0011-code-organization.md).
+
+## Performance
+
+`pnpm bench` starts its own API and 1, 2 and 4 worker processes, runs the 100k job the way the web app does, and checks every result against the generator's answer key. On an Apple M5 laptop with the stack in containers (median of 5 runs):
+
+| Workers | Start to reconciled | Ingestion | Matching | Slowest run |
+| ------: | ------------------: | --------: | -------: | ----------: |
+|       1 |              1.95 s |    1.81 s |   0.13 s |      1.96 s |
+|       2 |              1.57 s |    1.42 s |   0.16 s |      2.65 s |
+|       4 |              1.45 s |    1.27 s |   0.18 s |      1.56 s |
+
+`pnpm bench --kill` kills one of two workers with `SIGKILL` mid-ingestion: the job still reconciles with the right numbers, about 60 s later, when the queue hands the dead worker's messages to the other one. The benchmark also found two problems: stopping a worker delayed the next job by a minute (fixed), and matching sometimes waits 1 s for autovacuum (the 2.65 s run, not fixed yet). Method, machine and findings: [ADR 12](docs/adr/0012-benchmark-and-crash-test.md).
 
 ## Scripts
 
@@ -112,6 +125,7 @@ Why it is organized this way, and why there is no ORM: [ADR 11](docs/adr/0011-co
 | `pnpm typecheck`        | `tsc --noEmit` in every package               |
 | `pnpm migrate`          | Apply SQL migrations (`apps/api/migrations`)  |
 | `pnpm redrive`          | Move dead-lettered messages back to the queue |
+| `pnpm bench`            | Time 1, 2 and 4 workers; `--kill` crashes one |
 | `pnpm test`             | Unit tests                                    |
 | `pnpm test:integration` | Integration tests (needs `docker compose up`) |
 
