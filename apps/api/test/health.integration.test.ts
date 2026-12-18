@@ -1,4 +1,4 @@
-import { loadConfig } from '@recon/core';
+import { loadConfig } from '@recon/core/infra';
 import { afterAll, expect, test } from 'vitest';
 import { buildApp } from '../src/app.ts';
 

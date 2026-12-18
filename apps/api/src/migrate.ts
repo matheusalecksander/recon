@@ -39,6 +39,6 @@ export async function migrate(connectionString: string) {
 }
 
 if (import.meta.main) {
-  const { loadConfig } = await import('@recon/core');
+  const { loadConfig } = await import('@recon/core/infra');
   await migrate(loadConfig().DATABASE_URL);
 }

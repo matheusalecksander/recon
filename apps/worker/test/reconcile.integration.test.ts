@@ -1,5 +1,5 @@
-import { loadConfig } from '@recon/core';
 import { type Brand, checkFee, type Modality } from '@recon/core/domain';
+import { loadConfig } from '@recon/core/infra';
 import pg from 'pg';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import { migrate } from '../../api/src/migrate.ts';

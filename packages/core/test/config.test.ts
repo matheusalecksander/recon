@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { loadConfig } from '../src/index.ts';
+import { loadConfig } from '../src/infra/index.ts';
 
 test('loadConfig rejects missing env', () => {
   expect(() => loadConfig()).toThrow();

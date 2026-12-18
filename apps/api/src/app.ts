@@ -1,7 +1,7 @@
 import { HeadBucketCommand } from '@aws-sdk/client-s3';
 import { GetQueueUrlCommand } from '@aws-sdk/client-sqs';
 import websocket from '@fastify/websocket';
-import { createS3, createSqs, type loadConfig } from '@recon/core';
+import { createS3, createSqs, type loadConfig } from '@recon/core/infra';
 import Fastify from 'fastify';
 import pg from 'pg';
 import { addAuth } from './auth.ts';

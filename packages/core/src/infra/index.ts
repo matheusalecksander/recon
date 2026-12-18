@@ -1,3 +1,4 @@
+// Infrastructure helpers: environment config and AWS clients. The domain lives in ../domain and imports none of this.
 import { S3Client } from '@aws-sdk/client-s3';
 import { SQSClient } from '@aws-sdk/client-sqs';
 import { z } from 'zod';
@@ -29,4 +30,3 @@ export function createS3() {
 export function createSqs() {
   return new SQSClient({});
 }
-export * from './domain/index.ts';

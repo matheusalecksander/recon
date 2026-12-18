@@ -7,7 +7,7 @@ import {
   SendMessageCommand,
   type SQSClient,
 } from '@aws-sdk/client-sqs';
-import type { loadConfig } from '@recon/core';
+import type { loadConfig } from '@recon/core/infra';
 import type pg from 'pg';
 import type { Logger } from 'pino';
 import { z } from 'zod';

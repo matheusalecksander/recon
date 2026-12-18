@@ -3,7 +3,7 @@ import {
   GetQueueUrlCommand,
   ReceiveMessageCommand,
 } from '@aws-sdk/client-sqs';
-import { createSqs, loadConfig } from '@recon/core';
+import { createSqs, loadConfig } from '@recon/core/infra';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import { CONTRACT } from '../../generator/src/generate.ts';

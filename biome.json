@@ -2,5 +2,35 @@
   "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
   "files": { "includes": ["**", "!pnpm-lock.yaml", "!**/dist"] },
   "formatter": { "indentStyle": "space" },
-  "javascript": { "formatter": { "quoteStyle": "single" } }
+  "javascript": { "formatter": { "quoteStyle": "single" } },
+  "overrides": [
+    {
+      "includes": ["packages/core/src/domain/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "node:*",
+                      "@aws-sdk/*",
+                      "pg",
+                      "zod",
+                      "fastify",
+                      "@recon/core/infra",
+                      "../infra/*"
+                    ],
+                    "message": "The domain is pure: no I/O, config or infrastructure imports (ADR 11)."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
 }

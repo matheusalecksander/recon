@@ -1,5 +1,5 @@
 import { parseArgs } from 'node:util';
-import { createSqs, loadConfig } from '@recon/core';
+import { createSqs, loadConfig } from '@recon/core/infra';
 import { redrive } from './redrive.ts';
 
 const { values, positionals } = parseArgs({
