@@ -1,4 +1,4 @@
-import { loadConfig } from '@recon/core';
+import { loadConfig } from '@recon/core/infra';
 import { buildApp } from './app.ts';
 
 const config = loadConfig();

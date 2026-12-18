@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
-    "./domain": "./src/domain/index.ts"
+    "./domain": "./src/domain/index.ts",
+    "./infra": "./src/infra/index.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

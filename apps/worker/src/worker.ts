@@ -7,13 +7,13 @@ import {
   SendMessageCommand,
   type SQSClient,
 } from '@aws-sdk/client-sqs';
-import type { loadConfig } from '@recon/core';
+import type { loadConfig } from '@recon/core/infra';
 import type pg from 'pg';
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import { chunkSchema, ingestChunk } from './ingest.ts';
-import { reconcileJob } from './reconcile.ts';
-import { splitJob } from './splitter.ts';
+import { chunkSchema, ingestChunk } from './ingest/ingest.ts';
+import { reconcileJob } from './reconcile/reconcile.ts';
+import { splitJob } from './split/splitter.ts';
 
 // A message without `step` means split (the original format); `reconcile` runs the matching.
 const jobMessageSchema = z.object({

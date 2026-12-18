@@ -273,6 +273,10 @@ sequenceDiagram
 
 Close codes: `4401` unauthenticated (no message in 5 s, malformed message, unknown token), `4404` job not found or not yours, `1000` job finished. If the listener connection drops, the API reconnects and sends every subscriber a new snapshot.
 
+## Code layout
+
+Each app is organized by feature, SQL lives in small repository modules that receive the pool or the transaction's client, and the shared domain rules are pure, so the web app imports them too ([ADR 11](adr/0011-code-organization.md)).
+
 ## Running locally
 
 The same code runs against AWS or against local emulators; only environment variables change. Locally, SeaweedFS provides the S3 API and ElasticMQ provides SQS ([ADR 1](adr/0001-local-aws-emulators.md)).

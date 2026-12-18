@@ -91,6 +91,18 @@ pnpm redrive chunks            # or: pnpm redrive jobs --max 10
 
 Reprocessing is safe because writes are idempotent ([ADR 9](docs/adr/0009-csv-report-and-dlq-redrive.md)).
 
+## Code layout
+
+| Path             | What it holds                                                                   |
+| ---------------- | ------------------------------------------------------------------------------- |
+| `packages/core`  | `domain` (pure rules: money, CNPJ, fees, row parsing) and `infra` (config, AWS) |
+| `apps/api`       | HTTP and WebSocket API, one folder per feature, SQL in `*.repo.ts`              |
+| `apps/worker`    | Queue consumer: `split`, `ingest`, `reconcile`, `redrive`                       |
+| `apps/web`       | React app: `features`, `shell`, `lib`                                           |
+| `apps/generator` | Sample data with an answer key                                                  |
+
+Why it is organized this way, and why there is no ORM: [ADR 11](docs/adr/0011-code-organization.md).
+
 ## Scripts
 
 | Script                  | What it does                                  |

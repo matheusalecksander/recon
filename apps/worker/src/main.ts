@@ -1,4 +1,4 @@
-import { createS3, createSqs, loadConfig } from '@recon/core';
+import { createS3, createSqs, loadConfig } from '@recon/core/infra';
 import pg from 'pg';
 import { pino } from 'pino';
 import { runWorker } from './worker.ts';

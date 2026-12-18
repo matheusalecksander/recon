@@ -1,12 +1,14 @@
 import { HeadBucketCommand } from '@aws-sdk/client-s3';
 import { GetQueueUrlCommand } from '@aws-sdk/client-sqs';
 import websocket from '@fastify/websocket';
-import { createS3, createSqs, type loadConfig } from '@recon/core';
+import { createS3, createSqs, type loadConfig } from '@recon/core/infra';
 import Fastify from 'fastify';
-import pg from 'pg';
-import { addAuth } from './auth.ts';
-import { addJobEvents } from './events.ts';
-import { addJobRoutes } from './jobs.ts';
+import { addAuth } from './auth/auth.ts';
+import { addDiscrepancyRoutes } from './discrepancies/routes.ts';
+import { addJobEvents } from './events/events.ts';
+import { createPool } from './infra/db.ts';
+import { addJobRoutes } from './jobs/routes.ts';
+import { addReportRoutes } from './reports/routes.ts';
 
 export function buildApp(
   config: ReturnType<typeof loadConfig>,
@@ -14,7 +16,7 @@ export function buildApp(
   opts: { wsAuthTimeoutMs?: number } = {},
 ) {
   const app = Fastify({ logger: process.env.NODE_ENV !== 'test' });
-  const pool = new pg.Pool({ connectionString: config.DATABASE_URL });
+  const pool = createPool(config.DATABASE_URL);
   const s3 = createS3();
   const sqs = createSqs();
 
@@ -54,6 +56,8 @@ export function buildApp(
   });
 
   addJobRoutes({ app, pool, s3, sqs, config });
+  addDiscrepancyRoutes({ app, pool });
+  addReportRoutes({ app, pool });
   // A plugin, so the route is declared after @fastify/websocket has loaded.
   app.register(async (scope) =>
     addJobEvents({

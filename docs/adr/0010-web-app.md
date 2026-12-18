@@ -39,5 +39,5 @@ The API, worker and WebSocket were usable only through curl. The project needs a
 - `pnpm --filter @recon/web dev` serves the app on port 5173; the API must run on port 3000.
 - There is no production build setup (static hosting plus a reverse proxy for `/api`): the project runs locally only.
 - The layout targets desktop. Below 1,240 px the grids reflow to two columns; phones are not supported.
-- The front copies the brand, modality and header lists from `packages/core`, because importing the package would pull in the AWS SDK. A change to the file format must update both.
+- ~~The front copies the brand, modality and header lists from `packages/core`, because importing the package would pull in the AWS SDK. A change to the file format must update both.~~ Superseded by [ADR 11](0011-code-organization.md): the front imports them from `@recon/core/domain`.
 - A failed upload followed by a retry creates a new job; the abandoned one stays in `awaiting_upload`.

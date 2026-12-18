@@ -1,8 +1,8 @@
 import { Navigate, Route, Routes } from 'react-router';
-import { JobPage } from './JobPage.tsx';
-import { JobsPage } from './JobsPage.tsx';
-import { NewJobPage } from './NewJobPage.tsx';
-import { Shell } from './Shell.tsx';
+import { JobPage } from './features/jobs/JobPage.tsx';
+import { JobsPage } from './features/jobs/JobsPage.tsx';
+import { NewJobPage } from './features/new-job/NewJobPage.tsx';
+import { Shell } from './shell/Shell.tsx';
 
 export function App() {
   return (
