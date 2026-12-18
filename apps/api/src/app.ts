@@ -1,12 +1,18 @@
 import { HeadBucketCommand } from '@aws-sdk/client-s3';
 import { GetQueueUrlCommand } from '@aws-sdk/client-sqs';
+import websocket from '@fastify/websocket';
 import { createS3, createSqs, type loadConfig } from '@recon/core';
 import Fastify from 'fastify';
 import pg from 'pg';
 import { addAuth } from './auth.ts';
+import { addJobEvents } from './events.ts';
 import { addJobRoutes } from './jobs.ts';
 
-export function buildApp(config: ReturnType<typeof loadConfig>) {
+export function buildApp(
+  config: ReturnType<typeof loadConfig>,
+  // The socket must send its token within this time; injectable so tests stay fast.
+  opts: { wsAuthTimeoutMs?: number } = {},
+) {
   const app = Fastify({ logger: process.env.NODE_ENV !== 'test' });
   const pool = new pg.Pool({ connectionString: config.DATABASE_URL });
   const s3 = createS3();
@@ -19,6 +25,7 @@ export function buildApp(config: ReturnType<typeof loadConfig>) {
   });
 
   addAuth(app, pool);
+  app.register(websocket);
 
   app.get('/health', async (_req, reply) => {
     const probes = {
@@ -47,6 +54,15 @@ export function buildApp(config: ReturnType<typeof loadConfig>) {
   });
 
   addJobRoutes({ app, pool, s3, sqs, config });
+  // A plugin, so the route is declared after @fastify/websocket has loaded.
+  app.register(async (scope) =>
+    addJobEvents({
+      app: scope,
+      pool,
+      databaseUrl: config.DATABASE_URL,
+      authTimeoutMs: opts.wsAuthTimeoutMs ?? 5000,
+    }),
+  );
 
   return app;
 }

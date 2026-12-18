@@ -62,6 +62,33 @@ stateDiagram-v2
 
 Every transition is a conditional `UPDATE`, so duplicate messages and concurrent workers cannot apply one twice. A job found in `splitting` again means the first splitter died; the split is redone and idempotent writes absorb the repeats. Matching starts when ingestion completes: the same transaction that sets `ingested` publishes `{ jobId, step: 'reconcile' }` on the `jobs` queue. The reconcile step moves `ingested -> matching -> reconciled` in one SQL transaction and can be redelivered safely ([ADR 7](adr/0007-reconciliation-rules.md)).
 
+## Live progress
+
+The workers only write to `jobs`. A trigger turns each change into a `NOTIFY`, which PostgreSQL delivers on commit, and every API instance forwards it to the sockets of that job ([ADR 8](adr/0008-real-time-progress-with-listen-notify.md)).
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant A as API
+  participant D as PostgreSQL
+  participant W as Worker
+
+  A->>D: LISTEN job_events (one connection per instance)
+  C->>A: WebSocket /jobs/:id/events
+  C->>A: {"token": "..."}
+  A->>D: find user, find job (owner only)
+  Note over A: register the socket, then read the job
+  A-->>C: snapshot
+  W->>D: UPDATE jobs (status, counters)
+  D-->>A: NOTIFY job_events (on COMMIT)
+  A-->>C: progress
+  W->>D: UPDATE jobs SET status = reconciled
+  D-->>A: NOTIFY job_events
+  A-->>C: progress (reconciled), close 1000
+```
+
+Close codes: `4401` unauthenticated (no message in 5 s, malformed message, unknown token), `4404` job not found or not yours, `1000` job finished. If the listener connection drops, the API reconnects and sends every subscriber a new snapshot.
+
 ## Running locally
 
 The same code runs against AWS or against local emulators; only environment variables change. Locally, SeaweedFS provides the S3 API and ElasticMQ provides SQS ([ADR 1](adr/0001-local-aws-emulators.md)).

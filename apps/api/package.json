@@ -12,12 +12,15 @@
     "@aws-sdk/client-s3": "^3.1192.0",
     "@aws-sdk/client-sqs": "^3.1192.0",
     "@aws-sdk/s3-request-presigner": "^3.1191.0",
+    "@fastify/websocket": "^11.3.8",
     "@recon/core": "workspace:*",
     "fastify": "^5.12.10",
     "pg": "^8.23.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/pg": "^8.23.1"
+    "@types/pg": "^8.23.1",
+    "@types/ws": "^8.18.2",
+    "pino": "^10.4.0"
   }
 }
