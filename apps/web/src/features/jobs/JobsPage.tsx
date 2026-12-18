@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
-import { api, type Job } from './api.ts';
-import { formatBRL, formatDateTime, formatInt } from './format.ts';
-import { Header } from './Header.tsx';
-import { jobLabel, jobState, missCount } from './job-view.ts';
+import { api, type Job } from '../../lib/api.ts';
+import { formatBRL, formatDateTime, formatInt } from '../../lib/format.ts';
+import { jobLabel, jobState, missCount } from '../../lib/job-view.ts';
+import { Header } from '../../shell/Header.tsx';
 
 export function JobsPage() {
   const [jobs, setJobs] = useState<Job[] | null>(null);

@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import type { Job } from '../src/api.ts';
+import type { Job } from '../../src/lib/api.ts';
 import {
   formatBRL,
   formatInt,
   formatPercent,
   formatPeriod,
-} from '../src/format.ts';
-import { jobState } from '../src/job-view.ts';
+} from '../../src/lib/format.ts';
+import { jobState } from '../../src/lib/job-view.ts';
 
 describe('formatBRL', () => {
   it('formats cents with thousands separator and a plain space after R$', () => {

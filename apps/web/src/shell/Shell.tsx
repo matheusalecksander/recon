@@ -1,8 +1,8 @@
 import { ChevronsUpDown, GitCompareArrows, List, Plus } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router';
-import { api, getUser, type Job, switchUser, USERS } from './api.ts';
-import { jobLabel, jobState } from './job-view.ts';
+import { api, getUser, type Job, switchUser, USERS } from '../lib/api.ts';
+import { jobLabel, jobState } from '../lib/job-view.ts';
 
 // Passed to the pages through the outlet: `refreshJobs` reloads the sidebar list.
 export interface ShellContext {

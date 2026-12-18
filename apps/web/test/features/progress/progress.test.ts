@@ -1,6 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import type { Job } from '../src/api.ts';
-import { formatElapsed } from '../src/format.ts';
 import {
   bars,
   fileProgress,
@@ -9,7 +7,9 @@ import {
   newMilestones,
   overall,
   stepStates,
-} from '../src/progress.ts';
+} from '../../../src/features/progress/progress.ts';
+import type { Job } from '../../../src/lib/api.ts';
+import { formatElapsed } from '../../../src/lib/format.ts';
 
 const job = (over: Partial<Job> = {}): Job => ({
   id: 'j',

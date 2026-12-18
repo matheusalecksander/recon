@@ -1,16 +1,10 @@
-import {
-  Activity,
-  FileText,
-  Layers,
-  type LucideIcon,
-  Timer,
-  TriangleAlert,
-} from 'lucide-react';
-import { type ReactNode, useEffect, useState } from 'react';
-import type { Job, JobStatus } from './api.ts';
-import { formatElapsed, formatInt, formatPercent } from './format.ts';
-import { Header } from './Header.tsx';
-import { jobLabel, jobState } from './job-view.ts';
+import { Activity, FileText, Layers, Timer, TriangleAlert } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import type { Job, JobStatus } from '../../lib/api.ts';
+import { formatElapsed, formatInt, formatPercent } from '../../lib/format.ts';
+import { jobLabel, jobState } from '../../lib/job-view.ts';
+import { Header } from '../../shell/Header.tsx';
+import { Kpi } from '../../shell/Kpi.tsx';
 import {
   type ActivityEvent,
   bars,
@@ -200,31 +194,6 @@ function invalidWhere(job: Job) {
   const s = job.processed.invalid.sales > 0;
   const b = job.processed.invalid.bank > 0;
   return s && b ? 'vendas e extrato' : s ? 'vendas' : 'extrato';
-}
-
-export function Kpi({
-  title,
-  Icon,
-  value,
-  foot,
-}: {
-  title: string;
-  Icon: LucideIcon;
-  value: ReactNode;
-  foot: ReactNode;
-}) {
-  return (
-    <div className="card kpi">
-      <div className="between">
-        <span className="muted">{title}</span>
-        <span className="icon-box">
-          <Icon size={16} />
-        </span>
-      </div>
-      <div className="kpi-value">{value}</div>
-      <div className="kpi-foot">{foot}</div>
-    </div>
-  );
 }
 
 // Ticks on its own so the rest of the screen does not re-render ten times a second.

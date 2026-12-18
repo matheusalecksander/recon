@@ -1,19 +1,18 @@
 // Pure logic of the "Nova conciliação" screen: file checks, preview rows and fee conversion.
-import { formatBRL } from './format.ts';
+import {
+  BANK_HEADER,
+  type Brand,
+  brands,
+  type Contract,
+  type Modality,
+  modalities,
+  SALE_HEADER,
+} from '@recon/core/domain';
+import { formatBRL } from '../../lib/format.ts';
 
-// Copied from packages/core/src/domain/rows.ts (brands, modalities, SALE_HEADER, BANK_HEADER).
-// The web app does not depend on @recon/core, and its index pulls the AWS SDK.
-export const BRANDS = ['visa', 'mastercard', 'elo', 'amex'] as const;
-export const MODALITIES = ['debit', 'credit', 'credit_installments'] as const;
-export type Brand = (typeof BRANDS)[number];
-export type Modality = (typeof MODALITIES)[number];
-export const SALE_COLUMNS =
-  'sale_date;nsu;authorization;brand;modality;gross_amount;fee_amount;net_amount;installment;installments;expected_payment_date;merchant_cnpj'.split(
-    ';',
-  );
-export const BANK_COLUMNS = 'date;description;document;amount;balance'.split(
-  ';',
-);
+// The headers the worker checks, split into column names for the screen.
+export const SALE_COLUMNS = SALE_HEADER.split(';');
+export const BANK_COLUMNS = BANK_HEADER.split(';');
 
 export const BRAND_NAMES: Record<Brand, string> = {
   visa: 'Visa',
@@ -136,13 +135,12 @@ export const formatBps = (bps: number) =>
   `${Math.floor(bps / 100)},${String(bps % 100).padStart(2, '0')}`;
 
 export type Fees = Record<Brand, Record<Modality, string>>;
-export type Contract = Record<Brand, Record<Modality, number>>;
 
 const mapFees = <T>(cell: (b: Brand, m: Modality) => T) =>
   Object.fromEntries(
-    BRANDS.map((b) => [
+    brands.map((b) => [
       b,
-      Object.fromEntries(MODALITIES.map((m) => [m, cell(b, m)])),
+      Object.fromEntries(modalities.map((m) => [m, cell(b, m)])),
     ]),
   );
 
@@ -159,24 +157,24 @@ export function feesFromContract(value: unknown): Fees | null {
       ? (v as number)
       : null;
   };
-  if (BRANDS.some((b) => MODALITIES.some((m) => bps(b, m) === null)))
+  if (brands.some((b) => modalities.some((m) => bps(b, m) === null)))
     return null;
   return mapFees((b, m) => formatBps(bps(b, m) as number)) as Fees;
 }
 
 export function feesToContract(fees: Fees): Contract | null {
   const out = mapFees((b, m) => parsePercent(fees[b][m]));
-  return BRANDS.every((b) => MODALITIES.every((m) => out[b]?.[m] != null))
+  return brands.every((b) => modalities.every((m) => out[b]?.[m] != null))
     ? (out as Contract)
     : null;
 }
 
 export const countFilledFees = (fees: Fees) =>
-  BRANDS.flatMap((b) => MODALITIES.map((m) => fees[b][m])).filter(
-    (t) => parsePercent(t) !== null,
-  ).length;
+  brands
+    .flatMap((b) => modalities.map((m) => fees[b][m]))
+    .filter((t) => parsePercent(t) !== null).length;
 
-export const FEE_CELLS = BRANDS.length * MODALITIES.length;
+export const FEE_CELLS = brands.length * modalities.length;
 
 // ---- Sizes and the start button ----
 

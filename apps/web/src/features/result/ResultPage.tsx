@@ -10,18 +10,18 @@ import {
   TriangleAlert,
 } from 'lucide-react';
 import { useState } from 'react';
-import { apiFetch, type Job, type Summary } from './api.ts';
-import { DiscrepancyTable } from './DiscrepancyTable.tsx';
+import { apiFetch, type Job, type Summary } from '../../lib/api.ts';
 import {
   formatBRL,
   formatDate,
   formatElapsed,
   formatInt,
   formatPercent,
-} from './format.ts';
-import { Header } from './Header.tsx';
-import { jobLabel, jobState } from './job-view.ts';
-import { Kpi } from './LiveProgress.tsx';
+} from '../../lib/format.ts';
+import { jobLabel, jobState } from '../../lib/job-view.ts';
+import { Header } from '../../shell/Header.tsx';
+import { Kpi } from '../../shell/Kpi.tsx';
+import { DiscrepancyTable } from './DiscrepancyTable.tsx';
 import {
   axisTicks,
   brandArcs,

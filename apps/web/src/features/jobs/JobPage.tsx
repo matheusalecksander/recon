@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useOutletContext, useParams } from 'react-router';
-import { ApiError, api, type Job } from './api.ts';
-import { Header } from './Header.tsx';
-import { jobGroup, jobLabel, jobState } from './job-view.ts';
-import { LiveProgress } from './LiveProgress.tsx';
-import { ResultPage } from './ResultPage.tsx';
-import type { ShellContext } from './Shell.tsx';
+import { ApiError, api, type Job } from '../../lib/api.ts';
+import { jobGroup, jobLabel, jobState } from '../../lib/job-view.ts';
+import { Header } from '../../shell/Header.tsx';
+import type { ShellContext } from '../../shell/Shell.tsx';
+import { LiveProgress } from '../progress/LiveProgress.tsx';
+import { ResultPage } from '../result/ResultPage.tsx';
 
 export function JobPage() {
   const { id } = useParams();

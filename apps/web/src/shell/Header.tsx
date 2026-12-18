@@ -1,6 +1,6 @@
 import { ChevronRight } from 'lucide-react';
 import type { ReactNode } from 'react';
-import type { Tone } from './job-view.ts';
+import type { Tone } from '../lib/job-view.ts';
 
 export function Header({
   title,

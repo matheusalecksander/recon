@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useState } from 'react';
-import { getUser, type Job } from './api.ts';
+import { getUser, type Job } from '../../lib/api.ts';
 import { type ActivityEvent, isFinished, newMilestones } from './progress.ts';
 
 interface State {

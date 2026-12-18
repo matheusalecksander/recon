@@ -1,3 +1,4 @@
+import { brands, modalities } from '@recon/core/domain';
 import {
   Check,
   Copy,
@@ -20,14 +21,13 @@ import {
   useState,
 } from 'react';
 import { useNavigate } from 'react-router';
-import { ApiError, api, type Job } from './api.ts';
-import { formatInt, formatPeriod } from './format.ts';
-import { Header } from './Header.tsx';
+import { ApiError, api, type Job } from '../../lib/api.ts';
+import { formatInt, formatPeriod } from '../../lib/format.ts';
+import { Header } from '../../shell/Header.tsx';
 
 import {
   BANK_COLUMNS,
   BRAND_NAMES,
-  BRANDS,
   type CsvCheck,
   countFilledFees,
   emptyFees,
@@ -39,7 +39,6 @@ import {
   formatProgress,
   formatSize,
   inspectCsv,
-  MODALITIES,
   MODALITY_NAMES,
   parsePercent,
   previewSales,
@@ -491,7 +490,7 @@ function FeesCard({
         <thead>
           <tr>
             <th className="brand-col">Bandeira</th>
-            {MODALITIES.map((m) => (
+            {modalities.map((m) => (
               <th key={m} className="num">
                 {m === 'credit_installments'
                   ? 'Crédito parcelado'
@@ -501,10 +500,10 @@ function FeesCard({
           </tr>
         </thead>
         <tbody>
-          {BRANDS.map((b) => (
+          {brands.map((b) => (
             <tr key={b}>
               <td className="brand-cell brand-col">{BRAND_NAMES[b]}</td>
-              {MODALITIES.map((m) => {
+              {modalities.map((m) => {
                 const text = fees[b][m];
                 const invalid =
                   text.trim() !== '' && parsePercent(text) === null;

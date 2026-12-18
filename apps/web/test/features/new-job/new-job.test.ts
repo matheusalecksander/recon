@@ -13,7 +13,7 @@ import {
   previewSales,
   SALE_COLUMNS,
   startBlocker,
-} from '../src/new-job.ts';
+} from '../../../src/features/new-job/new-job.ts';
 
 const SALE_HEADER = SALE_COLUMNS.join(';');
 const BANK_HEADER = BANK_COLUMNS.join(';');

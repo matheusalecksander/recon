@@ -1,7 +1,7 @@
 import { ChevronLeft, ChevronRight, ListChecks, Search } from 'lucide-react';
 import { useEffect, useReducer, useRef, useState } from 'react';
-import { api, type Summary } from './api.ts';
-import { formatBRL, formatDate, formatInt } from './format.ts';
+import { api, type Summary } from '../../lib/api.ts';
+import { formatBRL, formatDate, formatInt } from '../../lib/format.ts';
 import {
   type Discrepancy,
   difference,

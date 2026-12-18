@@ -1,5 +1,5 @@
-import type { Job, JobStatus } from './api.ts';
-import { formatInt } from './format.ts';
+import type { Job, JobStatus } from '../../lib/api.ts';
+import { formatInt } from '../../lib/format.ts';
 
 // Chunk size of the worker's splitter. The API has no per-chunk data, so lots are derived
 // from the row counters (the agreed cut): lot n of a file is done once n * LOT_SIZE rows are read.

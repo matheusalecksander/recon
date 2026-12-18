@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import type { Summary } from '../src/api.ts';
 import {
   axisTicks,
   brandArcs,
@@ -13,7 +12,8 @@ import {
   pagerStart,
   pairBars,
   typeShares,
-} from '../src/result.ts';
+} from '../../../src/features/result/result.ts';
+import type { Summary } from '../../../src/lib/api.ts';
 
 const summary = (over: Partial<Summary> = {}): Summary => ({
   cutoffDate: '2026-10-31',

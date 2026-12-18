@@ -1,4 +1,4 @@
-import type { CountCents, Job, Summary } from './api.ts';
+import type { CountCents, Job, Summary } from '../../lib/api.ts';
 
 export type TypeKey =
   | 'missing_credit'
