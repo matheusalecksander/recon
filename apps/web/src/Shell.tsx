@@ -1,27 +1,34 @@
 import { ChevronsUpDown, GitCompareArrows, List, Plus } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router';
 import { api, getUser, type Job, switchUser, USERS } from './api.ts';
 import { jobLabel, jobState } from './job-view.ts';
 
+// Passed to the pages through the outlet: `refreshJobs` reloads the sidebar list.
+export interface ShellContext {
+  refreshJobs: () => void;
+}
+
 export function Shell() {
   const { pathname } = useLocation();
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [tick, setTick] = useState(0);
 
   // Refetched on navigation so a job created on /nova shows up in the list.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: pathname is the refetch trigger
+  // biome-ignore lint/correctness/useExhaustiveDependencies: pathname and tick are the refetch triggers
   useEffect(() => {
     api<{ items: Job[] }>('/jobs?limit=100').then(
       (r) => setJobs(r.items),
       () => setJobs([]),
     );
-  }, [pathname]);
+  }, [pathname, tick]);
+  const refreshJobs = useCallback(() => setTick((n) => n + 1), []);
 
   return (
     <div className="shell">
       <Sidebar jobs={jobs} />
       <main className="main">
-        <Outlet />
+        <Outlet context={{ refreshJobs } satisfies ShellContext} />
       </main>
     </div>
   );

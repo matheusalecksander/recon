@@ -56,3 +56,11 @@ export function formatCreated(iso: string): string {
   const p = (n: number) => String(n).padStart(2, '0');
   return `Criada em ${p(d.getDate())}/${p(d.getMonth() + 1)}, ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
+
+// Elapsed time: "1,9 s" under a minute (tenths truncated, so it never runs ahead), "1 min 4 s" after.
+export function formatElapsed(ms: number): string {
+  const tenths = Math.floor(Math.max(0, ms) / 100);
+  if (tenths < 600) return `${Math.floor(tenths / 10)},${tenths % 10} s`;
+  const s = Math.floor(tenths / 10);
+  return `${Math.floor(s / 60)} min ${s % 60} s`;
+}

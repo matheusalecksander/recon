@@ -1,14 +1,17 @@
 import { ChevronRight } from 'lucide-react';
+import type { ReactNode } from 'react';
 import type { Tone } from './job-view.ts';
 
 export function Header({
   title,
   crumb,
   pill,
+  aside,
 }: {
   title: string;
   crumb?: string;
   pill?: { text: string; tone: Tone };
+  aside?: ReactNode;
 }) {
   return (
     <header className="header">
@@ -26,6 +29,7 @@ export function Header({
             {pill.text}
           </span>
         )}
+        {aside && <span className="title-aside">{aside}</span>}
       </div>
     </header>
   );
