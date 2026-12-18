@@ -258,13 +258,20 @@ try {
   await pool.end();
 }
 
-console.log('\n| Workers | Start to reconciled | Ingestion | Matching |');
-console.log('| ------: | ------------------: | --------: | -------: |');
+console.log(
+  '\n| Workers | Start to reconciled | Ingestion | Matching | Slowest run |',
+);
+console.log(
+  '| ------: | ------------------: | --------: | -------: | ----------: |',
+);
 for (const mine of rows) {
   const m = (k: 'totalMs' | 'ingestMs' | 'matchMs') =>
     seconds(median(mine.map((x) => x[k])));
+  const slowest = seconds(Math.max(...mine.map((x) => x.totalMs)));
   console.log(
-    `| ${mine[0]?.n} | ${m('totalMs')} | ${m('ingestMs')} | ${m('matchMs')} |`,
+    `| ${mine[0]?.n} | ${m('totalMs')} | ${m('ingestMs')} | ${m('matchMs')} | ${slowest} |`,
   );
 }
-console.log(`\nMedian of ${runs} run(s).`);
+console.log(
+  `\nMedian of ${runs} run(s); the slowest run shows outliers the median hides.`,
+);
