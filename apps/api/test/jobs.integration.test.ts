@@ -4,6 +4,7 @@ import {
   ReceiveMessageCommand,
 } from '@aws-sdk/client-sqs';
 import { createSqs, loadConfig } from '@recon/core';
+import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import { CONTRACT } from '../../generator/src/generate.ts';
 import { buildApp } from '../src/app.ts';
@@ -149,4 +150,57 @@ test('rejects an invalid contract with 400', async () => {
     payload: { contract: { visa: { debit: 1 } } },
   });
   expect(res.statusCode).toBe(400);
+});
+
+test('lists discrepancies with cursor pagination, a type filter and owner isolation', async () => {
+  const job = await createJob();
+  const pool = new pg.Pool({ connectionString: config.DATABASE_URL });
+  try {
+    await pool.query(
+      `INSERT INTO discrepancies (job_id, type, nsu, installment, sales_line, bank_line, expected_cents, actual_cents)
+       SELECT $1, CASE WHEN n % 3 = 0 THEN 'missing_credit' ELSE 'amount_mismatch' END,
+              lpad(n::text, 6, '0'), 1, n + 1, n + 1, 100, 101
+       FROM generate_series(1, 25) n`,
+      [job.id],
+    );
+  } finally {
+    await pool.end();
+  }
+  const get = (qs: string, headers = alice) =>
+    app.inject({ url: `/jobs/${job.id}/discrepancies${qs}`, headers });
+
+  const seen: string[] = [];
+  let cursor: string | null = null;
+  let pages = 0;
+  do {
+    const res = await get(`?limit=10${cursor ? `&cursor=${cursor}` : ''}`);
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    seen.push(...body.items.map((i: { nsu: string }) => i.nsu));
+    cursor = body.nextCursor;
+    pages++;
+  } while (cursor);
+  expect(pages).toBe(3);
+  expect(seen).toEqual(
+    Array.from({ length: 25 }, (_, i) => String(i + 1).padStart(6, '0')),
+  );
+
+  const filtered = (await get('?type=missing_credit&limit=500')).json();
+  expect(filtered.items).toHaveLength(8);
+  expect(filtered.nextCursor).toBeNull();
+  expect(filtered.items[0]).toMatchObject({
+    type: 'missing_credit',
+    nsu: '000003',
+    installment: 1,
+    expectedCents: 100,
+    actualCents: 101,
+  });
+
+  expect((await get('?limit=501')).statusCode).toBe(400);
+  expect((await get('?type=nope')).statusCode).toBe(400);
+  expect((await get('', bob)).statusCode).toBe(404);
+  const detail = (
+    await app.inject({ url: `/jobs/${job.id}`, headers: alice })
+  ).json();
+  expect(detail).toMatchObject({ summary: null, reconciledAt: null });
 });

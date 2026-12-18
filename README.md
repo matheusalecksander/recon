@@ -2,7 +2,7 @@
 
 Asynchronous reconciliation of card transactions: acquirer file vs. bank statement (up to 100k rows).
 
-Status: work in progress. Upload and ingestion work; matching is next.
+Status: work in progress. Upload, ingestion and matching work.
 
 ## Run locally
 
@@ -14,7 +14,7 @@ pnpm i
 cp .env.example .env
 pnpm migrate                      # creates tables and two demo users
 pnpm --filter @recon/api dev      # http://localhost:3000/health
-pnpm --filter @recon/worker dev   # splits and ingests started jobs; run N copies for N workers
+pnpm --filter @recon/worker dev   # splits, ingests and reconciles started jobs; run N copies for N workers
 ```
 
 Sample data (100k rows, seeded, with an answer key): `pnpm generate --sales 100000 --seed 42 --out data/`. Formats: [docs/file-formats.md](docs/file-formats.md).
@@ -31,10 +31,19 @@ curl -s -X POST localhost:3000/jobs -H "$AUTH" -H 'content-type: application/jso
 curl -X PUT --data-binary @data/sales.csv "$(jq -r .uploads.sales.url job.json)"
 curl -X PUT --data-binary @data/bank.csv  "$(jq -r .uploads.bank.url job.json)"
 curl -X POST -H "$AUTH" localhost:3000/jobs/$(jq -r .id job.json)/start   # queued, once
-curl -H "$AUTH" localhost:3000/jobs/$(jq -r .id job.json)   # poll until status is ingested
+curl -H "$AUTH" localhost:3000/jobs/$(jq -r .id job.json)   # poll until status is reconciled
 ```
 
-With the worker running, the job goes `queued`, `splitting`, `processing`, `ingested` (or `failed`, with `failureReason`, for example a wrong header). `totals` and `processed` in the response show the progress; rows that fail validation are counted in `processed.invalid` and stored in `row_errors` with the reason. On a laptop, 100k sales plus their credits ingest in about 2 seconds with one worker process. `WORKER_CONCURRENCY` (default 4) sets how many messages each queue loop handles at once.
+With the worker running, the job goes `queued`, `splitting`, `processing`, `ingested`, `matching`, `reconciled` (or `failed`, with `failureReason`, for example a wrong header). `totals` and `processed` in the response show the progress; rows that fail validation are counted in `processed.invalid` and stored in `row_errors` with the reason. Matching rules: [ADR 7](docs/adr/0007-reconciliation-rules.md). On a laptop, 100k sales plus their credits go from `start` to `reconciled` in about 2.5 seconds with one worker process. `WORKER_CONCURRENCY` (default 4) sets how many messages each queue loop handles at once.
+
+## Result
+
+When the job is `reconciled`, `GET /jobs/:id` includes `reconciledAt` and `summary`: the cutoff date (last date of the bank statement), and for each type (`missing_credit`, `amount_mismatch`, `fee_above_contract`, `duplicate_credit`, `unexpected_credit`) the `count` and the `cents` at stake, plus `pending` (installments not due yet at the cutoff: count and cents to receive; not a discrepancy). The findings are listed, for the job owner only, with cursor pagination:
+
+```sh
+curl -H "$AUTH" "localhost:3000/jobs/$ID/discrepancies?type=missing_credit&limit=100"   # { items, nextCursor }
+curl -H "$AUTH" "localhost:3000/jobs/$ID/discrepancies?cursor=<nextCursor>"             # limit up to 500
+```
 
 ## Scripts
 

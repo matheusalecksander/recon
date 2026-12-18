@@ -20,12 +20,14 @@ interface Deps {
 }
 
 export function addJobRoutes({ app, pool, s3, sqs, config }: Deps) {
-  const present = (j: Record<string, Date | string | number | null>) => ({
+  const present = (j: Record<string, unknown>) => ({
     id: j.id,
     status: j.status,
     createdAt: j.created_at,
     queuedAt: j.queued_at,
     ingestedAt: j.ingested_at,
+    reconciledAt: j.reconciled_at,
+    summary: j.summary,
     failureReason: j.failure_reason,
     totals: { sales: j.total_sales, bank: j.total_bank },
     processed: {
@@ -78,6 +80,60 @@ export function addJobRoutes({ app, pool, s3, sqs, config }: Deps) {
     const job = await findOwned(req.params.id, req.user?.id ?? '');
     return job ? present(job) : reply.code(404).send({ error: 'not_found' });
   });
+
+  const pageQuery = z.object({
+    type: z
+      .enum([
+        'missing_credit',
+        'amount_mismatch',
+        'fee_above_contract',
+        'duplicate_credit',
+        'unexpected_credit',
+      ])
+      .optional(),
+    limit: z.coerce.number().int().min(1).max(500).default(100),
+    cursor: z
+      .string()
+      .regex(/^\d{1,18}$/)
+      .optional(),
+  });
+  // Cursor pagination on the identity column: the cursor is the id of the last item seen.
+  app.get<{ Params: { id: string } }>(
+    '/jobs/:id/discrepancies',
+    async (req, reply) => {
+      const job = await findOwned(req.params.id, req.user?.id ?? '');
+      if (!job) return reply.code(404).send({ error: 'not_found' });
+      const q = pageQuery.safeParse(req.query);
+      if (!q.success) {
+        return reply
+          .code(400)
+          .send({ error: 'invalid_query', issues: q.error.issues });
+      }
+      const { type, limit, cursor } = q.data;
+      const { rows } = await pool.query(
+        `SELECT * FROM discrepancies
+         WHERE job_id = $1 AND ($2::text IS NULL OR type = $2) AND ($3::bigint IS NULL OR id > $3)
+         ORDER BY id LIMIT $4`,
+        [job.id, type ?? null, cursor ?? null, limit + 1],
+      );
+      const items = rows.slice(0, limit).map((d) => ({
+        id: d.id,
+        type: d.type,
+        nsu: d.nsu,
+        installment: d.installment,
+        salesLine: d.sales_line,
+        bankLine: d.bank_line,
+        // bigint arrives as a string; cents stay far below 2^53.
+        expectedCents:
+          d.expected_cents === null ? null : Number(d.expected_cents),
+        actualCents: d.actual_cents === null ? null : Number(d.actual_cents),
+      }));
+      return {
+        items,
+        nextCursor: rows.length > limit ? items[limit - 1]?.id : null,
+      };
+    },
+  );
 
   let queueUrl: string | undefined;
   app.post<{ Params: { id: string } }>(

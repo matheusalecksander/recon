@@ -92,14 +92,30 @@ describe('generator', () => {
       expect(byDoc.get(d)).toBeUndefined();
     for (const d of planted('duplicate_credit'))
       expect(byDoc.get(d)).toHaveLength(2);
+    // Rows without credit are either planted (due by the cutoff) or pending (due after it).
+    const cutoff =
+      credits
+        .map((x) => x.date)
+        .sort()
+        .at(-1) ?? '';
+    expect(expected.cutoffDate).toBe(cutoff);
+    let pending = { count: 0, cents: 0 };
     for (const v of valid) {
       const k = `${v.nsu}-${v.installment}`;
       const got = byDoc.get(k)?.[0]?.amountCents;
-      if (planted('amount_mismatch').includes(k))
+      if (got === undefined) {
+        if (v.expectedPaymentDate > cutoff) {
+          pending = {
+            count: pending.count + 1,
+            cents: pending.cents + v.netCents,
+          };
+        } else expect(planted('missing_credit')).toContain(k);
+      } else if (planted('amount_mismatch').includes(k))
         expect(got).not.toBe(v.netCents);
-      else if (!planted('missing_credit').includes(k))
-        expect(got).toBe(v.netCents);
+      else expect(got).toBe(v.netCents);
     }
+    expect(pending).toEqual(expected.pending);
+    expect(pending.count).toBeGreaterThan(0);
 
     // Statement is in date order and the running balance adds up.
     let balance = 0;

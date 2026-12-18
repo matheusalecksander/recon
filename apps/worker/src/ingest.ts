@@ -15,21 +15,54 @@ export const chunkSchema = z.object({
 });
 export type Chunk = z.infer<typeof chunkSchema>;
 
+// Publishes the reconcile step. Called inside the transaction that marks the job ingested.
+export type OnIngested = (jobId: string) => Promise<void>;
+
 // Moves a processing job to ingested once every line of both files is stored or rejected.
-// The status condition makes it safe for concurrent callers: only one UPDATE matches.
-export async function completeIfDone(db: pg.Pool | pg.PoolClient, id: string) {
-  await db.query(
+// The status condition makes it safe for concurrent callers: only one UPDATE matches, and only
+// that caller publishes. The publish happens before COMMIT (see ADR 7): if it fails, the
+// transaction rolls back and the job is not ingested; a crash after it can duplicate the message.
+export async function completeIfDone(
+  db: pg.PoolClient,
+  id: string,
+  onIngested: OnIngested,
+) {
+  const res = await db.query(
     `UPDATE jobs SET status = 'ingested', ingested_at = now()
      WHERE id = $1 AND status = 'processing'
        AND processed_sales + invalid_sales = total_sales
        AND processed_bank + invalid_bank = total_bank`,
     [id],
   );
+  if (res.rowCount) await onIngested(id);
+}
+
+// For callers outside a transaction (the splitter).
+export async function completeJob(
+  pool: pg.Pool,
+  id: string,
+  onIngested: OnIngested,
+) {
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    await completeIfDone(db, id, onIngested);
+    await db.query('COMMIT');
+  } catch (err) {
+    await db.query('ROLLBACK');
+    throw err;
+  } finally {
+    db.release();
+  }
 }
 
 // One transaction per batch. Rows are keyed by (job_id, line), so a redelivered batch inserts
 // nothing, and the counters only grow by the rows this call really inserted.
-export async function ingestChunk(pool: pg.Pool, chunk: Chunk) {
+export async function ingestChunk(
+  pool: pg.Pool,
+  chunk: Chunk,
+  onIngested: OnIngested,
+) {
   const { jobId, file, firstLine, lines } = chunk;
   const ok: { line: number; value: SaleRow | BankRow }[] = [];
   const bad: { line: number; errors: string[]; raw: string }[] = [];
@@ -71,7 +104,7 @@ export async function ingestChunk(pool: pg.Pool, chunk: Chunk) {
         : 'UPDATE jobs SET processed_bank = processed_bank + $2, invalid_bank = invalid_bank + $3 WHERE id = $1',
       [jobId, inserted, rejected],
     );
-    await completeIfDone(db, jobId);
+    await completeIfDone(db, jobId, onIngested);
     await db.query('COMMIT');
   } catch (err) {
     await db.query('ROLLBACK');

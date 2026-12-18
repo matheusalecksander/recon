@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import {
+  GetQueueAttributesCommand,
   GetQueueUrlCommand,
   PurgeQueueCommand,
   ReceiveMessageCommand,
@@ -13,8 +14,9 @@ import pg from 'pg';
 import { pino } from 'pino';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import { migrate } from '../../api/src/migrate.ts';
-import { generate } from '../../generator/src/generate.ts';
+import { CONTRACT, generate } from '../../generator/src/generate.ts';
 import { ingestChunk } from '../src/ingest.ts';
+import { DISCREPANCY_TYPES, reconcileJob } from '../src/reconcile.ts';
 import { runWorker } from '../src/worker.ts';
 
 const config = loadConfig();
@@ -78,8 +80,14 @@ async function newJob(sales: number, seed: number) {
   }
   await pool.query(
     `INSERT INTO jobs (id, owner_id, status, contract, sales_key, bank_key, queued_at)
-     VALUES ($1, $2, 'queued', '{}', $3, $4, now())`,
-    [jobId, ALICE, `jobs/${jobId}/sales.csv`, `jobs/${jobId}/bank.csv`],
+     VALUES ($1, $2, 'queued', $5, $3, $4, now())`,
+    [
+      jobId,
+      ALICE,
+      `jobs/${jobId}/sales.csv`,
+      `jobs/${jobId}/bank.csv`,
+      CONTRACT,
+    ],
   );
   return { jobId, expected, files };
 }
@@ -103,7 +111,8 @@ async function expectIngested(
   const job = await getJob(jobId);
   const nSales = dataLines(files.sales as string);
   const nBank = dataLines(files.bank as string);
-  expect(job.status).toBe('ingested');
+  // The worker goes on to reconcile as soon as the job is ingested.
+  expect(['ingested', 'matching', 'reconciled']).toContain(job.status);
   expect(job.ingested_at).not.toBeNull();
   expect([job.total_sales, job.total_bank]).toEqual([nSales, nBank]);
   const invalid = expected.invalidRows.length;
@@ -157,7 +166,7 @@ test('ingests 3000 sales end to end and rejects exactly the planted invalid rows
   const { jobId, expected, files } = await newJob(3000, 7);
   expect(expected.invalidRows.length).toBeGreaterThan(10);
   await sendTo(config.SQS_JOBS_QUEUE, JSON.stringify({ jobId }));
-  await withWorker(async () => (await getJob(jobId)).status === 'ingested');
+  await withWorker(async () => (await getJob(jobId)).ingested_at !== null);
   await expectIngested(jobId, files, expected);
 }, 40_000);
 
@@ -166,7 +175,7 @@ test('a duplicated job message gives the same result', async () => {
   // Both messages are received together, so two splitters run on the same job.
   for (let i = 0; i < 2; i++)
     await sendTo(config.SQS_JOBS_QUEUE, JSON.stringify({ jobId }));
-  await withWorker(async () => (await getJob(jobId)).status === 'ingested');
+  await withWorker(async () => (await getJob(jobId)).ingested_at !== null);
   await expectIngested(jobId, files, expected);
 }, 40_000);
 
@@ -178,9 +187,9 @@ test('a redelivered batch adds no rows and no counts', async () => {
     jobId,
   ]);
   const chunk = { jobId, file: 'sales' as const, firstLine: 2, lines };
-  await ingestChunk(pool, chunk);
+  await ingestChunk(pool, chunk, async () => {});
   const after1 = await getJob(jobId);
-  await ingestChunk(pool, chunk);
+  await ingestChunk(pool, chunk, async () => {});
   const after2 = await getJob(jobId);
   expect(after1.processed_sales + after1.invalid_sales).toBe(100);
   expect(after2).toEqual(after1);
@@ -219,10 +228,89 @@ test('a malformed message ends in the dead-letter queue and the worker keeps wor
         }),
       );
       dead ??= Messages[0]?.Body;
-      return dead !== undefined && (await getJob(jobId)).status === 'ingested';
+      return dead !== undefined && (await getJob(jobId)).ingested_at !== null;
     },
     { visibilityTimeout: 1 },
   );
   expect(dead).toBe('{not json');
   await expectIngested(jobId, files, expected);
+}, 40_000);
+
+const keysOf = (ds: { type: string; nsu: string; installment: number }[]) =>
+  ds.map((d) => `${d.type} ${d.nsu}-${d.installment}`).sort();
+const findings = async (jobId: string) =>
+  (
+    await pool.query(
+      'SELECT type, nsu, installment FROM discrepancies WHERE job_id = $1',
+      [jobId],
+    )
+  ).rows;
+
+test('reconciles 3000 sales end to end: discrepancies equal the answer key', async () => {
+  const { jobId, expected } = await newJob(3000, 12);
+  await sendTo(config.SQS_JOBS_QUEUE, JSON.stringify({ jobId }));
+  await withWorker(async () => (await getJob(jobId)).status === 'reconciled');
+
+  const job = await getJob(jobId);
+  expect(job.reconciled_at).not.toBeNull();
+  expect(keysOf(await findings(jobId))).toEqual(keysOf(expected.divergences));
+  expect(expected.divergences.length).toBeGreaterThan(30);
+  expect(expected.pending.count).toBeGreaterThan(0);
+
+  const { summary } = job;
+  expect(summary.cutoffDate).toBe(expected.cutoffDate);
+  expect(summary.pending).toEqual(expected.pending);
+  for (const t of DISCREPANCY_TYPES) {
+    expect(summary.discrepancies[t].count).toBe(
+      t === 'unexpected_credit' ? 0 : expected.counts[t],
+    );
+  }
+  // Cents of missing credits = net value of the planted sales.
+  const owed = await pool.query(
+    `SELECT COALESCE(sum(net_cents), 0) AS cents FROM sales s
+     WHERE job_id = $1 AND EXISTS (SELECT 1 FROM discrepancies d WHERE d.job_id = $1
+       AND d.type = 'missing_credit' AND d.sales_line = s.line)`,
+    [jobId],
+  );
+  expect(summary.discrepancies.missing_credit.cents).toBe(
+    Number(owed.rows[0].cents),
+  );
+}, 40_000);
+
+test('redelivered reconcile messages change nothing', async () => {
+  const { jobId } = await newJob(800, 13);
+  await sendTo(config.SQS_JOBS_QUEUE, JSON.stringify({ jobId }));
+  await withWorker(async () => (await getJob(jobId)).status === 'reconciled');
+  const before = { job: await getJob(jobId), found: await findings(jobId) };
+
+  for (let i = 0; i < 2; i++)
+    await sendTo(
+      config.SQS_JOBS_QUEUE,
+      JSON.stringify({ jobId, step: 'reconcile' }),
+    );
+  await withWorker(async () => {
+    const { Attributes } = await sqs.send(
+      new GetQueueAttributesCommand({
+        QueueUrl: url[config.SQS_JOBS_QUEUE],
+        AttributeNames: [
+          'ApproximateNumberOfMessages',
+          'ApproximateNumberOfMessagesNotVisible',
+        ],
+      }),
+    );
+    return Object.values(Attributes ?? {}).every((n) => n === '0');
+  });
+  expect(await getJob(jobId)).toEqual(before.job);
+  expect(await findings(jobId)).toEqual(before.found);
+
+  // A run found in `matching` (left by a crashed older run) is redone without duplicates.
+  await pool.query("UPDATE jobs SET status = 'matching' WHERE id = $1", [
+    jobId,
+  ]);
+  await reconcileJob(pool, jobId);
+  const after = await getJob(jobId);
+  expect(after.status).toBe('reconciled');
+  expect(after.summary).toEqual(before.job.summary);
+  expect(keysOf(await findings(jobId))).toEqual(keysOf(before.found));
+  expect(await count('discrepancies', jobId)).toBe(before.found.length);
 }, 40_000);

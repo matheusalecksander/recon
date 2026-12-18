@@ -26,6 +26,7 @@ Each job has two files of up to 100,000 rows. The API should not carry that traf
 
 - The API stays light; upload size is limited by S3, not by the API.
 - One crash window remains: the process dies after publishing but before `COMMIT`. The job is still `awaiting_upload` with a message in the queue, and a retried `start` publishes a second message. Delivery is at-least-once anyway, so the splitter (goal 4) must treat `jobs` messages as idempotent, for example by ignoring jobs that were already split.
+- The message can also arrive before `COMMIT` is visible. The splitter takes the job's row lock before its conditional update, so it waits for that commit instead of skipping a job that still looks `awaiting_upload` (added in goal 5; ADR 7 has the same pattern for reconciliation).
 - A database connection is held during the SQS call. That is a few milliseconds and acceptable at this scale.
 - Presigned URLs are bearer credentials for 15 minutes; they are not logged by the API.
 - Browser uploads need CORS on the bucket. That belongs to the web app step.
