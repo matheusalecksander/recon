@@ -41,7 +41,7 @@ flowchart LR
 | API                 | Creates jobs, issues presigned upload URLs, queues a job when the user starts it ([ADR 4](adr/0004-direct-upload-with-presigned-urls.md)), pushes progress to the job owner over WebSocket.      |
 | Splitter            | Part of the worker process ([ADR 6](adr/0006-splitter-inside-the-worker.md)). Reads each file as a stream and publishes batches of up to 1,000 rows, so no process holds a whole file in memory. |
 | Workers             | One process type consumes both queues: it splits jobs, validates and stores batches, and reconciles ingested jobs. Writes are idempotent, so a redelivered batch never duplicates data.          |
-| Batch queue and DLQ | Spread batches across workers; batches that keep failing are set aside for inspection and reprocessing.                                                                                          |
+| Batch queue and DLQ | Spread batches across workers; batches that keep failing are set aside and put back with `pnpm redrive` once the cause is fixed ([ADR 9](adr/0009-csv-report-and-dlq-redrive.md)).               |
 | PostgreSQL          | Transactions, jobs, progress counters and discrepancies; notifies the API when progress changes.                                                                                                 |
 
 ## Job states
@@ -61,6 +61,21 @@ stateDiagram-v2
 ```
 
 Every transition is a conditional `UPDATE`, so duplicate messages and concurrent workers cannot apply one twice. A job found in `splitting` again means the first splitter died; the split is redone and idempotent writes absorb the repeats. Matching starts when ingestion completes: the same transaction that sets `ingested` publishes `{ jobId, step: 'reconcile' }` on the `jobs` queue. The reconcile step moves `ingested -> matching -> reconciled` in one SQL transaction and can be redelivered safely ([ADR 7](adr/0007-reconciliation-rules.md)).
+
+## Failed messages and redrive
+
+Each queue has a dead-letter queue (`jobs-dlq`, `chunks-dlq`) that receives a message after 3 failed receives. A job whose batch was set aside stays in `processing`. After the cause is fixed, `pnpm redrive <jobs|chunks>` moves the messages back to the source queue, deleting each from the DLQ only after the send succeeded, and prints the job ids involved. Redelivery is safe because every consumer is idempotent ([ADR 9](adr/0009-csv-report-and-dlq-redrive.md)).
+
+```mermaid
+flowchart LR
+  q[[chunks]] -- "3 failed receives" --> d[[chunks-dlq]]
+  d -- "pnpm redrive chunks<br/>send, then delete" --> q
+  q --> w[Worker<br/>idempotent writes]
+```
+
+## Report download
+
+`GET /jobs/:id/discrepancies.csv` streams the findings of a reconciled job: the API reads 5,000 rows per keyset page and writes them to the response as they arrive, so no process holds the whole report ([ADR 9](adr/0009-csv-report-and-dlq-redrive.md)).
 
 ## Live progress
 

@@ -36,8 +36,19 @@ export async function runWorker(opts: {
   waitSeconds?: number;
   // Only for tests; unset keeps the queue's own default (60 s).
   visibilityTimeout?: number;
+  // Batch handler; tests inject a failing one to exercise the dead-letter queue.
+  ingest?: typeof ingestChunk;
 }) {
-  const { sqs, s3, pool, config, log, signal, waitSeconds = 10 } = opts;
+  const {
+    sqs,
+    s3,
+    pool,
+    config,
+    log,
+    signal,
+    waitSeconds = 10,
+    ingest = ingestChunk,
+  } = opts;
 
   let jobsUrl: string | undefined;
   const onIngested = async (jobId: string) => {
@@ -70,7 +81,7 @@ export async function runWorker(opts: {
     );
   };
   const chunks = async (m: Message) =>
-    ingestChunk(pool, chunkSchema.parse(JSON.parse(m.Body ?? '')), onIngested);
+    ingest(pool, chunkSchema.parse(JSON.parse(m.Body ?? '')), onIngested);
 
   // Each queue gets its own loop, so a long split never starves batch processing.
   await Promise.all([
