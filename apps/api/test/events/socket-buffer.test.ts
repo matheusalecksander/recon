@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { createBuffer, progressKey } from '../src/socket-buffer.ts';
+import { createBuffer, progressKey } from '../../src/events/socket-buffer.ts';
 
 const p = (status: string, sales: number) => ({
   status,

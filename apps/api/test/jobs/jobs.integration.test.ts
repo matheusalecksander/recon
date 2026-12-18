@@ -6,9 +6,9 @@ import {
 import { createSqs, loadConfig } from '@recon/core/infra';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
-import { CONTRACT } from '../../generator/src/generate.ts';
-import { buildApp } from '../src/app.ts';
-import { migrate } from '../src/migrate.ts';
+import { CONTRACT } from '../../../generator/src/generate.ts';
+import { buildApp } from '../../src/app.ts';
+import { migrate } from '../../src/infra/migrate.ts';
 
 const config = loadConfig();
 const app = buildApp(config);

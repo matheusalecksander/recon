@@ -1,6 +1,6 @@
 import { brands, modalities } from '@recon/core/domain';
 import { expect, test } from 'vitest';
-import { contractSchema } from '../src/contract.ts';
+import { contractSchema } from '../../src/jobs/contract.ts';
 
 const valid = () =>
   Object.fromEntries(

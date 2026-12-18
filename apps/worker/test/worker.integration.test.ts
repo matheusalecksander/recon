@@ -13,7 +13,7 @@ import { createS3, createSqs, loadConfig } from '@recon/core/infra';
 import pg from 'pg';
 import { pino } from 'pino';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
-import { migrate } from '../../api/src/migrate.ts';
+import { migrate } from '../../api/src/infra/migrate.ts';
 import { CONTRACT, generate } from '../../generator/src/generate.ts';
 import { ingestChunk } from '../src/ingest.ts';
 import { DISCREPANCY_TYPES, reconcileJob } from '../src/reconcile.ts';

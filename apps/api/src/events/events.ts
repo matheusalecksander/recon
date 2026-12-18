@@ -2,8 +2,10 @@ import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
 import type { WebSocket } from 'ws';
 import { z } from 'zod';
-import { findUserByToken } from './auth.ts';
-import { findOwnedJob, presentJob } from './jobs.ts';
+import { findUserByToken } from '../auth/auth.ts';
+import type { Db } from '../infra/db.ts';
+import * as jobsRepo from '../jobs/jobs.repo.ts';
+import { presentJob } from '../jobs/present.ts';
 import { createBuffer, isTerminal, progressKey } from './socket-buffer.ts';
 
 const CHANNEL = 'job_events';
@@ -82,7 +84,7 @@ function listen(
 // Multiple API instances work as-is: each one has its own LISTEN and forwards only to its own sockets.
 export function addJobEvents(opts: {
   app: FastifyInstance;
-  pool: pg.Pool;
+  pool: Db;
   databaseUrl: string;
   authTimeoutMs: number;
 }) {
@@ -138,7 +140,7 @@ export function addJobEvents(opts: {
             : null;
           if (!user) return close(4401, 'unauthorized');
           const jobId = req.params.id;
-          const owned = () => findOwnedJob(pool, jobId, user.id);
+          const owned = () => jobsRepo.findOwned(pool, jobId, user.id);
           if (!(await owned())) return close(4404, 'not_found');
 
           const buffer = createBuffer<Record<string, unknown>>(

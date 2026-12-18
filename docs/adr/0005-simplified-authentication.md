@@ -23,5 +23,5 @@ This is a deliberate limitation: there is no login, no expiry, no revocation and
 ## Consequences
 
 - Authorization (the owner-only check, 404 for others) is real and already tested; only identification is simplified.
-- In production, replace the hook in `apps/api/src/auth.ts` with JWT validation (OIDC), short-lived tokens, and rotation. Routes keep reading `req.user`, so they would not change.
+- In production, replace the hook in `apps/api/src/auth/auth.ts` with JWT validation (OIDC), short-lived tokens, and rotation. Routes keep reading `req.user`, so they would not change.
 - Never deploy the seeded users or their tokens outside local development.

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { csvLine, csvMoney, csvText } from '../src/csv.ts';
+import { csvLine, csvMoney, csvText } from '../../src/reports/csv.ts';
 
 test('text starting with a formula character is neutralised', () => {
   for (const s of ['=1+1', '+1', '-1', '@SUM(A1)', '\tx'])

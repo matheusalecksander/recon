@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "node --env-file=../../.env --watch src/main.ts",
-    "migrate": "node --env-file-if-exists=../../.env src/migrate.ts",
+    "migrate": "node --env-file-if-exists=../../.env src/infra/migrate.ts",
     "start": "node src/main.ts",
     "typecheck": "tsc --noEmit"
   },

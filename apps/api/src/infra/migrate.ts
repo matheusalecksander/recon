@@ -1,7 +1,7 @@
 import { readdir, readFile } from 'node:fs/promises';
 import pg from 'pg';
 
-const DIR = new URL('../migrations/', import.meta.url);
+const DIR = new URL('../../migrations/', import.meta.url);
 
 // Applies the numbered .sql files in order, each in its own transaction.
 export async function migrate(connectionString: string) {

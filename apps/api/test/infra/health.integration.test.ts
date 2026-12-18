@@ -1,6 +1,6 @@
 import { loadConfig } from '@recon/core/infra';
 import { afterAll, expect, test } from 'vitest';
-import { buildApp } from '../src/app.ts';
+import { buildApp } from '../../src/app.ts';
 
 const app = buildApp(loadConfig());
 afterAll(() => app.close());
