@@ -49,23 +49,52 @@ SELECT $1::uuid, 'unexpected_credit', c.nsu, c.installment, NULL, c.line, NULL, 
 
 // "cents" is the value at stake of each type: the amount owed (missing), the absolute difference
 // (mismatch), the excess fee, or the credited amount (duplicate, unexpected).
+const CENTS = `sum(CASE d.type
+    WHEN 'missing_credit' THEN d.expected_cents
+    WHEN 'amount_mismatch' THEN abs(d.actual_cents - d.expected_cents)
+    WHEN 'fee_above_contract' THEN d.actual_cents - d.expected_cents
+    ELSE d.actual_cents END)`;
 const SUMMARIZE = `
-SELECT type, count(*) AS n,
-  sum(CASE type
-    WHEN 'missing_credit' THEN expected_cents
-    WHEN 'amount_mismatch' THEN abs(actual_cents - expected_cents)
-    WHEN 'fee_above_contract' THEN actual_cents - expected_cents
-    ELSE actual_cents END) AS cents
-FROM discrepancies WHERE job_id = $1 GROUP BY type`;
+SELECT d.type, count(*) AS n, ${CENTS} AS cents
+FROM discrepancies d WHERE d.job_id = $1 GROUP BY d.type`;
+
+// A discrepancy without a sales line (unexpected credit) has no brand.
+const BY_BRAND = `
+SELECT COALESCE(s.brand, 'unknown') AS brand, count(*) AS n, ${CENTS} AS cents
+FROM discrepancies d
+LEFT JOIN sales s ON s.job_id = d.job_id AND s.line = d.sales_line
+WHERE d.job_id = $1 GROUP BY 1`;
+
+const BY_DUE_DATE = `
+SELECT to_char(COALESCE(s.expected_payment_date, c.date), 'YYYY-MM-DD') AS date,
+       count(*) AS n, ${CENTS} AS cents
+FROM discrepancies d
+LEFT JOIN sales s ON s.job_id = d.job_id AND s.line = d.sales_line
+LEFT JOIN bank_credits c ON c.job_id = d.job_id AND c.line = d.bank_line
+WHERE d.job_id = $1 GROUP BY 1 ORDER BY 1`;
 
 // Not a discrepancy: no credit yet, and the payment is not due by the statement's last date.
-const PENDING = `
-SELECT count(*) AS n, COALESCE(sum(s.net_cents), 0) AS cents
-FROM sales s
-WHERE s.job_id = $1
-  AND NOT EXISTS (SELECT 1 FROM bank_credits c
+const IS_PENDING = `
+  NOT EXISTS (SELECT 1 FROM bank_credits c
     WHERE c.job_id = $1 AND c.nsu = s.nsu AND c.installment = s.installment)
   AND s.expected_payment_date > COALESCE((SELECT max(date) FROM bank_credits WHERE job_id = $1), '-infinity')`;
+const PENDING = `
+SELECT count(*) AS n, COALESCE(sum(s.net_cents), 0) AS cents
+FROM sales s WHERE s.job_id = $1 AND ${IS_PENDING}`;
+
+// Distinct lines on each side that appear in a discrepancy (a pending sale with an excess fee
+// counts as pending only, so matched + pending + mismatched adds up), plus the table sizes and the period.
+const COVERAGE = `
+SELECT (SELECT count(*) FROM sales WHERE job_id = $1) AS sales_total,
+  (SELECT count(DISTINCT d.sales_line) FROM discrepancies d
+    JOIN sales s ON s.job_id = d.job_id AND s.line = d.sales_line
+    WHERE d.job_id = $1 AND d.type IN ('missing_credit', 'amount_mismatch', 'fee_above_contract')
+      AND NOT (${IS_PENDING})) AS sales_bad,
+  (SELECT count(*) FROM bank_credits WHERE job_id = $1) AS bank_total,
+  (SELECT count(DISTINCT bank_line) FROM discrepancies
+    WHERE job_id = $1 AND type IN ('duplicate_credit', 'unexpected_credit')) AS bank_bad,
+  (SELECT to_char(min(sale_date), 'YYYY-MM-DD') FROM sales WHERE job_id = $1) AS from_date,
+  (SELECT to_char(max(sale_date), 'YYYY-MM-DD') FROM sales WHERE job_id = $1) AS to_date`;
 
 export class NotReadyError extends Error {}
 
@@ -117,10 +146,39 @@ export async function reconcileJob(pool: pg.Pool, jobId: string) {
         [jobId],
       )
     ).rows[0].d;
+    const cov = (await db.query(COVERAGE, [jobId])).rows[0];
+    const pendingCount = Number(pending.n);
+    const salesBad = Number(cov.sales_bad);
+    const bankBad = Number(cov.bank_bad);
+    const byBrand = Object.fromEntries(
+      (await db.query(BY_BRAND, [jobId])).rows.map((r) => [
+        r.brand,
+        { count: Number(r.n), cents: Number(r.cents) },
+      ]),
+    );
+    const byDueDate = (await db.query(BY_DUE_DATE, [jobId])).rows.map((r) => ({
+      date: r.date,
+      count: Number(r.n),
+      cents: Number(r.cents),
+    }));
     const summary = {
       cutoffDate: cutoff,
       discrepancies: byType,
-      pending: { count: Number(pending.n), cents: Number(pending.cents) },
+      pending: { count: pendingCount, cents: Number(pending.cents) },
+      period: { from: cov.from_date, to: cov.to_date },
+      sales: {
+        total: Number(cov.sales_total),
+        matched: Number(cov.sales_total) - pendingCount - salesBad,
+        pending: pendingCount,
+        mismatched: salesBad,
+      },
+      bank: {
+        total: Number(cov.bank_total),
+        matched: Number(cov.bank_total) - bankBad,
+        mismatched: bankBad,
+      },
+      byBrand,
+      byDueDate,
     };
     await db.query(
       `UPDATE jobs SET status = 'reconciled', reconciled_at = now(), summary = $2

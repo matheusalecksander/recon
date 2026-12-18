@@ -75,7 +75,7 @@ flowchart LR
 
 ## Report download
 
-`GET /jobs/:id/discrepancies.csv` streams the findings of a reconciled job: the API reads 5,000 rows per keyset page and writes them to the response as they arrive, so no process holds the whole report ([ADR 9](adr/0009-csv-report-and-dlq-redrive.md)).
+`GET /jobs` lists the caller's jobs, newest first. `GET /jobs/:id/discrepancies` (filters `type`, `nsu`) joins each finding with its sale. `GET /jobs/:id/discrepancies.csv` streams the findings of a reconciled job: the API reads 5,000 rows per keyset page and writes them to the response as they arrive, so no process holds the whole report ([ADR 9](adr/0009-csv-report-and-dlq-redrive.md)).
 
 ## Live progress
 

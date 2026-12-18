@@ -54,11 +54,12 @@ ws.onclose = (e) => console.log("closed", e.code);
 
 ## Result
 
-When the job is `reconciled`, `GET /jobs/:id` includes `reconciledAt` and `summary`: the cutoff date (last date of the bank statement), and for each type (`missing_credit`, `amount_mismatch`, `fee_above_contract`, `duplicate_credit`, `unexpected_credit`) the `count` and the `cents` at stake, plus `pending` (installments not due yet at the cutoff: count and cents to receive; not a discrepancy). The findings are listed, for the job owner only, with cursor pagination:
+When the job is `reconciled`, `GET /jobs/:id` includes `reconciledAt` and `summary`: the cutoff date (last date of the bank statement), and for each type (`missing_credit`, `amount_mismatch`, `fee_above_contract`, `duplicate_credit`, `unexpected_credit`) the `count` and the `cents` at stake, plus `pending` (installments not due yet at the cutoff: count and cents to receive; not a discrepancy). The summary also has the sale `period` (`from`, `to`), line counts per side (`sales`: total, matched, pending, mismatched; `bank`: total, matched, mismatched), and the discrepancies by `byBrand` (`unknown` for bank credits without a sale) and by `byDueDate` (the sale's expected payment date, or the credit date), each with `count` and `cents`. `GET /jobs?limit=20` lists your jobs, newest first, and every job includes its `contract`. The findings are listed, for the job owner only, with cursor pagination:
 
 ```sh
 curl -H "$AUTH" "localhost:3000/jobs/$ID/discrepancies?type=missing_credit&limit=100"   # { items, nextCursor }
 curl -H "$AUTH" "localhost:3000/jobs/$ID/discrepancies?cursor=<nextCursor>"             # limit up to 500
+curl -H "$AUTH" "localhost:3000/jobs/$ID/discrepancies?nsu=123456"                       # exact NSU; items carry saleDate, brand, modality, expectedPaymentDate
 ```
 
 The full report is a CSV (`;` separator and decimal comma, like the input files), streamed so even 100k findings download in well under a second. It answers `409` until the job is `reconciled`. Columns: `type`, `nsu`, `installment`, `sales_line`, `bank_line`, `sale_date`, `brand`, `modality`, `expected_payment_date`, `expected_amount`, `actual_amount`, `difference` ([ADR 9](docs/adr/0009-csv-report-and-dlq-redrive.md)):

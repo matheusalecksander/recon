@@ -29,6 +29,7 @@ export const presentJob = (j: Record<string, unknown>) => ({
   queuedAt: j.queued_at,
   ingestedAt: j.ingested_at,
   reconciledAt: j.reconciled_at,
+  contract: j.contract,
   summary: j.summary,
   failureReason: j.failure_reason,
   totals: { sales: j.total_sales, bank: j.total_bank },
@@ -87,6 +88,23 @@ export function addJobRoutes({ app, pool, s3, sqs, config }: Deps) {
     });
   });
 
+  const listQuery = z.object({
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+  });
+  app.get('/jobs', async (req, reply) => {
+    const q = listQuery.safeParse(req.query);
+    if (!q.success) {
+      return reply
+        .code(400)
+        .send({ error: 'invalid_query', issues: q.error.issues });
+    }
+    const { rows } = await pool.query(
+      'SELECT * FROM jobs WHERE owner_id = $1 ORDER BY created_at DESC, id LIMIT $2',
+      [req.user?.id, q.data.limit],
+    );
+    return { items: rows.map(present) };
+  });
+
   app.get<{ Params: { id: string } }>('/jobs/:id', async (req, reply) => {
     const job = await findOwned(req.params.id, req.user?.id ?? '');
     return job ? present(job) : reply.code(404).send({ error: 'not_found' });
@@ -103,6 +121,10 @@ export function addJobRoutes({ app, pool, s3, sqs, config }: Deps) {
     .optional();
   const pageQuery = z.object({
     type: typeParam,
+    nsu: z
+      .string()
+      .regex(/^\d{1,32}$/)
+      .optional(),
     limit: z.coerce.number().int().min(1).max(500).default(100),
     cursor: z
       .string()
@@ -121,12 +143,16 @@ export function addJobRoutes({ app, pool, s3, sqs, config }: Deps) {
           .code(400)
           .send({ error: 'invalid_query', issues: q.error.issues });
       }
-      const { type, limit, cursor } = q.data;
+      const { type, nsu, limit, cursor } = q.data;
       const { rows } = await pool.query(
-        `SELECT * FROM discrepancies
-         WHERE job_id = $1 AND ($2::text IS NULL OR type = $2) AND ($3::bigint IS NULL OR id > $3)
-         ORDER BY id LIMIT $4`,
-        [job.id, type ?? null, cursor ?? null, limit + 1],
+        `SELECT d.*, to_char(s.sale_date, 'YYYY-MM-DD') AS sale_date, s.brand, s.modality,
+                to_char(s.expected_payment_date, 'YYYY-MM-DD') AS expected_payment_date
+         FROM discrepancies d
+         LEFT JOIN sales s ON s.job_id = d.job_id AND s.line = d.sales_line
+         WHERE d.job_id = $1 AND ($2::text IS NULL OR d.type = $2)
+           AND ($3::text IS NULL OR d.nsu = $3) AND ($4::bigint IS NULL OR d.id > $4)
+         ORDER BY d.id LIMIT $5`,
+        [job.id, type ?? null, nsu ?? null, cursor ?? null, limit + 1],
       );
       const items = rows.slice(0, limit).map((d) => ({
         id: d.id,
@@ -139,6 +165,10 @@ export function addJobRoutes({ app, pool, s3, sqs, config }: Deps) {
         expectedCents:
           d.expected_cents === null ? null : Number(d.expected_cents),
         actualCents: d.actual_cents === null ? null : Number(d.actual_cents),
+        saleDate: d.sale_date,
+        brand: d.brand,
+        modality: d.modality,
+        expectedPaymentDate: d.expected_payment_date,
       }));
       return {
         items,

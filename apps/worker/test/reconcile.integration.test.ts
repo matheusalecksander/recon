@@ -150,6 +150,23 @@ test('pending, unexpected and the other types, by hand', async () => {
       unexpected_credit: { count: 1, cents: 1234 },
     },
     pending: { count: 2, cents: 5000 + 777 },
+    period: { from: '2026-01-01', to: '2026-01-01' },
+    // nsu 10 is pending (and over the fee): it counts as pending only.
+    sales: { total: 10, matched: 3, pending: 2, mismatched: 5 },
+    bank: { total: 7, matched: 5, mismatched: 2 },
+    byBrand: {
+      visa: { count: 8, cents: 2 * 9751 + 9700 + 1 + 204 + 9751 },
+      unknown: { count: 1, cents: 1234 },
+    },
+    byDueDate: [
+      { date: '2026-06-02', count: 1, cents: 1 },
+      { date: '2026-06-03', count: 1, cents: 9751 },
+      { date: '2026-06-04', count: 1, cents: 2 },
+      { date: '2026-06-05', count: 2, cents: 9700 + 51 },
+      { date: '2026-06-10', count: 1, cents: 9751 },
+      { date: '2026-06-30', count: 2, cents: 9751 + 1234 },
+      { date: '2026-08-01', count: 1, cents: 151 },
+    ],
   });
 });
 
@@ -162,6 +179,14 @@ test('without any credit nothing is overdue: everything is pending', async () =>
   expect(job.summary.cutoffDate).toBeNull();
   expect(job.summary.pending).toEqual({ count: 1, cents: 9751 });
   expect(job.summary.discrepancies.missing_credit.count).toBe(0);
+  expect(job.summary.sales).toEqual({
+    total: 1,
+    matched: 0,
+    pending: 1,
+    mismatched: 0,
+  });
+  expect(job.summary.bank.total).toBe(0);
+  expect(job.summary.byDueDate).toEqual([]);
 });
 
 test('the SQL fee rule agrees with checkFee at the edges', async () => {

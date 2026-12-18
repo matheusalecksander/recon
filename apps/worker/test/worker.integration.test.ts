@@ -267,6 +267,34 @@ test('reconciles 3000 sales end to end: discrepancies equal the answer key', asy
       t === 'unexpected_credit' ? 0 : expected.counts[t],
     );
   }
+  // Breakdowns against the key and the internal invariants.
+  const sum = (xs: { count: number; cents: number }[], k: 'count' | 'cents') =>
+    xs.reduce((a, x) => a + x[k], 0);
+  const byType = Object.values(summary.discrepancies) as {
+    count: number;
+    cents: number;
+  }[];
+  for (const k of ['count', 'cents'] as const) {
+    expect(sum(Object.values(summary.byBrand), k)).toBe(sum(byType, k));
+    expect(sum(summary.byDueDate, k)).toBe(sum(byType, k));
+  }
+  const saleKeys = new Set(
+    expected.divergences
+      .filter((d) => d.type !== 'duplicate_credit')
+      .map((d) => `${d.nsu}/${d.installment}`),
+  );
+  expect(summary.sales.pending).toBe(expected.pending.count);
+  expect(summary.sales.mismatched + summary.sales.pending).toBeGreaterThan(0);
+  expect(
+    summary.sales.matched + summary.sales.pending + summary.sales.mismatched,
+  ).toBe(summary.sales.total);
+  expect(summary.bank.matched + summary.bank.mismatched).toBe(
+    summary.bank.total,
+  );
+  expect(summary.bank.mismatched).toBe(expected.counts.duplicate_credit);
+  // Fee-only rows still pending are excluded from "mismatched", so the key is an upper bound.
+  expect(summary.sales.mismatched).toBeLessThanOrEqual(saleKeys.size);
+  expect(summary.period.from <= summary.period.to).toBe(true);
   // Cents of missing credits = net value of the planted sales.
   const owed = await pool.query(
     `SELECT COALESCE(sum(net_cents), 0) AS cents FROM sales s
