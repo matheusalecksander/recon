@@ -23,3 +23,4 @@ export function createS3() {
 export function createSqs() {
   return new SQSClient({});
 }
+export * from './domain/index.ts';
