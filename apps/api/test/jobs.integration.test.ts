@@ -283,3 +283,78 @@ test('downloads the discrepancy report as a streamed CSV', async () => {
     await pool.end();
   }
 }, 40_000);
+
+test('lists only the caller jobs, newest first, with the contract', async () => {
+  const first = await createJob();
+  const second = await createJob();
+  const mine = (
+    await app.inject({ url: '/jobs?limit=2', headers: alice })
+  ).json();
+  expect(mine.items.map((j: { id: string }) => j.id)).toEqual([
+    second.id,
+    first.id,
+  ]);
+  expect(mine.items[0].contract).toEqual(CONTRACT);
+  expect(
+    (await app.inject({ url: '/jobs?limit=1', headers: alice })).json().items,
+  ).toHaveLength(1);
+  const theirs = (await app.inject({ url: '/jobs', headers: bob })).json();
+  const ids = theirs.items.map((j: { id: string }) => j.id);
+  expect(ids).not.toContain(first.id);
+  expect(ids).not.toContain(second.id);
+  for (const qs of ['limit=0', 'limit=101', 'limit=x'])
+    expect(
+      (await app.inject({ url: `/jobs?${qs}`, headers: alice })).statusCode,
+    ).toBe(400);
+});
+
+test('discrepancies carry the sale fields and filter by nsu', async () => {
+  const job = await createJob();
+  const pool = new pg.Pool({ connectionString: config.DATABASE_URL });
+  try {
+    await pool.query(
+      `INSERT INTO sales (job_id, line, sale_date, nsu, authorization_code, brand, modality,
+         gross_cents, fee_cents, net_cents, installment, installments, expected_payment_date, merchant_cnpj)
+       VALUES ($1, 2, '2026-01-05', '111', '1', 'visa', 'credit', 10000, 249, 9751, 1, 1, '2026-02-04', '11222333000181')`,
+      [job.id],
+    );
+    await pool.query(
+      `INSERT INTO discrepancies (job_id, type, nsu, installment, sales_line, bank_line, expected_cents, actual_cents)
+       VALUES ($1, 'missing_credit', '111', 1, 2, NULL, 9751, NULL),
+              ($1, 'unexpected_credit', '222', 1, NULL, 3, NULL, 500),
+              ($1, 'unexpected_credit', '111', 2, NULL, 4, NULL, 700)`,
+      [job.id],
+    );
+  } finally {
+    await pool.end();
+  }
+  const get = (qs: string) =>
+    app.inject({ url: `/jobs/${job.id}/discrepancies${qs}`, headers: alice });
+  const all = (await get('')).json().items;
+  expect(all[0]).toMatchObject({
+    saleDate: '2026-01-05',
+    brand: 'visa',
+    modality: 'credit',
+    expectedPaymentDate: '2026-02-04',
+  });
+  expect(all[1]).toMatchObject({
+    saleDate: null,
+    brand: null,
+    expectedPaymentDate: null,
+  });
+  const byNsu = (await get('?nsu=111')).json().items;
+  expect(byNsu.map((i: { type: string }) => i.type)).toEqual([
+    'missing_credit',
+    'unexpected_credit',
+  ]);
+  expect(
+    (await get('?nsu=111&type=unexpected_credit')).json().items,
+  ).toHaveLength(1);
+  const page = (await get('?nsu=111&limit=1')).json();
+  expect(page.items).toHaveLength(1);
+  expect(
+    (await get(`?nsu=111&limit=1&cursor=${page.nextCursor}`)).json().items[0]
+      .type,
+  ).toBe('unexpected_credit');
+  expect((await get('?nsu=abc')).statusCode).toBe(400);
+});

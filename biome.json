@@ -1,6 +1,6 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
-  "files": { "includes": ["**", "!pnpm-lock.yaml"] },
+  "files": { "includes": ["**", "!pnpm-lock.yaml", "!**/dist"] },
   "formatter": { "indentStyle": "space" },
   "javascript": { "formatter": { "quoteStyle": "single" } }
 }

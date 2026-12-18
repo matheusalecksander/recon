@@ -1,0 +1,21 @@
+:root {
+  --app: #0c0d0e;
+  --panel: #141516;
+  --raised: #1c1d1f;
+  --edge: #27292b;
+  --text: #f2f3f3;
+  --text-2: #a0a3a6;
+  --text-3: #64676a;
+  --accent: #3fae6e;
+  --accent-2: #2e8454;
+  --accent-3: #225f3d;
+  --accent-4: #1a4029;
+  --accent-soft: #132a1d;
+  --accent-light: #a6ddbb;
+  --miss: #ef5b50;
+  --miss-soft: #361917;
+  --ok: #4cc38a;
+  --ok-soft: #12291d;
+  --font: "Schibsted Grotesk", system-ui, sans-serif;
+  color-scheme: dark;
+}
