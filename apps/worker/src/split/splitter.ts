@@ -8,7 +8,8 @@ import {
 } from '@aws-sdk/client-sqs';
 import { BANK_HEADER, SALE_HEADER } from '@recon/core/domain';
 import type pg from 'pg';
-import { completeJob, type OnIngested } from './ingest.ts';
+import * as jobsRepo from '../infra/jobs.repo.ts';
+import { completeJob, type OnIngested } from '../ingest/ingest.ts';
 import { FileError, splitLines } from './split.ts';
 
 interface Deps {
@@ -30,17 +31,11 @@ export async function splitJob(deps: Deps, jobId: string) {
   // `start` publishes before its COMMIT (ADR 4). The UPDATE below would skip a row whose
   // committed status is still awaiting_upload instead of waiting, and the job would be lost;
   // taking the row lock first waits for that commit. Autocommit releases it right away.
-  await pool.query('SELECT 1 FROM jobs WHERE id = $1 FOR UPDATE', [jobId]);
-  const { rows } = await pool.query(
-    `UPDATE jobs SET status = 'splitting'
-     WHERE id = $1 AND status IN ('queued', 'splitting') RETURNING sales_key, bank_key`,
-    [jobId],
-  );
-  if (!rows[0]) {
-    const exists = await pool.query('SELECT 1 FROM jobs WHERE id = $1', [
-      jobId,
-    ]);
-    if (!exists.rowCount) throw new Error(`job ${jobId} does not exist`);
+  await jobsRepo.lock(pool, jobId);
+  const keys = await jobsRepo.markSplitting(pool, jobId);
+  if (!keys) {
+    if (!(await jobsRepo.exists(pool, jobId)))
+      throw new Error(`job ${jobId} does not exist`);
     return; // already split (duplicate message) or not started: nothing to do
   }
 
@@ -86,21 +81,13 @@ export async function splitJob(deps: Deps, jobId: string) {
   };
 
   try {
-    const sales = await split('sales', rows[0].sales_key, SALE_HEADER);
-    const bank = await split('bank', rows[0].bank_key, BANK_HEADER);
-    await pool.query(
-      `UPDATE jobs SET total_sales = $2, total_bank = $3, status = 'processing'
-       WHERE id = $1 AND status = 'splitting'`,
-      [jobId, sales, bank],
-    );
+    const sales = await split('sales', keys.sales_key, SALE_HEADER);
+    const bank = await split('bank', keys.bank_key, BANK_HEADER);
+    await jobsRepo.markProcessing(pool, jobId, { sales, bank });
     // Every batch may already have been stored before the totals were known.
     await completeJob(pool, jobId, onIngested);
   } catch (err) {
     if (!(err instanceof FileError)) throw err;
-    await pool.query(
-      `UPDATE jobs SET status = 'failed', failure_reason = $2
-       WHERE id = $1 AND status = 'splitting'`,
-      [jobId, err.message],
-    );
+    await jobsRepo.markFailed(pool, jobId, err.message);
   }
 }

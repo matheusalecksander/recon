@@ -2,9 +2,9 @@ import { type Brand, checkFee, type Modality } from '@recon/core/domain';
 import { loadConfig } from '@recon/core/infra';
 import pg from 'pg';
 import { afterAll, beforeAll, expect, test } from 'vitest';
-import { migrate } from '../../api/src/infra/migrate.ts';
-import { CONTRACT } from '../../generator/src/generate.ts';
-import { reconcileJob } from '../src/reconcile.ts';
+import { migrate } from '../../../api/src/infra/migrate.ts';
+import { CONTRACT } from '../../../generator/src/generate.ts';
+import { reconcileJob } from '../../src/reconcile/reconcile.ts';
 
 const config = loadConfig();
 const pool = new pg.Pool({ connectionString: config.DATABASE_URL });

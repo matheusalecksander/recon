@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { FileError, splitLines } from '../src/split.ts';
+import { FileError, splitLines } from '../../src/split/split.ts';
 
 async function* lines(...l: string[]) {
   yield* l;
