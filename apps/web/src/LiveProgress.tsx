@@ -202,7 +202,7 @@ function invalidWhere(job: Job) {
   return s && b ? 'vendas e extrato' : s ? 'vendas' : 'extrato';
 }
 
-function Kpi({
+export function Kpi({
   title,
   Icon,
   value,

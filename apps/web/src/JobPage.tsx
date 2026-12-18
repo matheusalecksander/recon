@@ -4,12 +4,8 @@ import { ApiError, api, type Job } from './api.ts';
 import { Header } from './Header.tsx';
 import { jobGroup, jobLabel, jobState } from './job-view.ts';
 import { LiveProgress } from './LiveProgress.tsx';
+import { ResultPage } from './ResultPage.tsx';
 import type { ShellContext } from './Shell.tsx';
-
-const BODY = {
-  waiting: 'Esta conciliação ainda espera os arquivos.',
-  reconciled: 'Resultado da conciliação (em breve).',
-};
 
 export function JobPage() {
   const { id } = useParams();
@@ -42,6 +38,8 @@ export function JobPage() {
   const group = jobGroup(job);
   if (group === 'running')
     return <LiveProgress key={job.id} initial={job} onFinished={finished} />;
+  if (group === 'reconciled' && job.summary)
+    return <ResultPage key={job.id} job={job} summary={job.summary} />;
   const label = jobLabel(job);
   return (
     <>
@@ -59,7 +57,9 @@ export function JobPage() {
           </Link>
         </div>
       ) : (
-        <div className="card muted">{BODY[group]}</div>
+        <div className="card muted">
+          Esta conciliação ainda espera os arquivos.
+        </div>
       )}
     </>
   );

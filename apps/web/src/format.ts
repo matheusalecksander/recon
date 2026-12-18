@@ -50,11 +50,20 @@ export function formatPeriod(
   return `${short(a.m)} de ${a.y} a ${short(b.m)} de ${b.y}`;
 }
 
-// "Criada em 18/12, 14:02" in the browser's time zone.
-export function formatCreated(iso: string): string {
+// "18/12, 14:02" in the browser's time zone.
+export function formatDateTime(iso: string): string {
   const d = new Date(iso);
   const p = (n: number) => String(n).padStart(2, '0');
-  return `Criada em ${p(d.getDate())}/${p(d.getMonth() + 1)}, ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return `${p(d.getDate())}/${p(d.getMonth() + 1)}, ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+export const formatCreated = (iso: string) =>
+  `Criada em ${formatDateTime(iso)}`;
+
+// "2026-10-15" -> "15/10/2026".
+export function formatDate(d: string): string {
+  const { y, m, day } = parseDate(d);
+  return `${String(day).padStart(2, '0')}/${String(m + 1).padStart(2, '0')}/${y}`;
 }
 
 // Elapsed time: "1,9 s" under a minute (tenths truncated, so it never runs ahead), "1 min 4 s" after.
