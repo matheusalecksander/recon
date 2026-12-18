@@ -20,11 +20,19 @@ interface Deps {
 }
 
 export function addJobRoutes({ app, pool, s3, sqs, config }: Deps) {
-  const present = (j: Record<string, Date | string | null>) => ({
+  const present = (j: Record<string, Date | string | number | null>) => ({
     id: j.id,
     status: j.status,
     createdAt: j.created_at,
     queuedAt: j.queued_at,
+    ingestedAt: j.ingested_at,
+    failureReason: j.failure_reason,
+    totals: { sales: j.total_sales, bank: j.total_bank },
+    processed: {
+      sales: j.processed_sales,
+      bank: j.processed_bank,
+      invalid: { sales: j.invalid_sales, bank: j.invalid_bank },
+    },
   });
   // Another user's job is a 404, never a 403, so ids do not leak.
   const findOwned = async (id: string, ownerId: string) =>
@@ -77,7 +85,7 @@ export function addJobRoutes({ app, pool, s3, sqs, config }: Deps) {
     async (req, reply) => {
       const job = await findOwned(req.params.id, req.user?.id ?? '');
       if (!job) return reply.code(404).send({ error: 'not_found' });
-      if (job.status === 'queued') return present(job);
+      if (job.status !== 'awaiting_upload') return present(job);
 
       for (const [name, Key] of [
         ['sales', job.sales_key],

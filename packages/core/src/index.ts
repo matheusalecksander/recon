@@ -8,6 +8,7 @@ const schema = z.object({
   SQS_CHUNKS_QUEUE: z.string().min(1),
   SQS_JOBS_QUEUE: z.string().min(1),
   PORT: z.coerce.number().int().default(3000),
+  WORKER_CONCURRENCY: z.coerce.number().int().min(1).default(4),
 });
 
 export function loadConfig() {

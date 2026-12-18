@@ -2,7 +2,7 @@
 
 Asynchronous reconciliation of card transactions: acquirer file vs. bank statement (up to 100k rows).
 
-Status: work in progress. Only the project skeleton exists so far.
+Status: work in progress. Upload and ingestion work; matching is next.
 
 ## Run locally
 
@@ -14,7 +14,7 @@ pnpm i
 cp .env.example .env
 pnpm migrate                      # creates tables and two demo users
 pnpm --filter @recon/api dev      # http://localhost:3000/health
-pnpm --filter @recon/worker dev
+pnpm --filter @recon/worker dev   # splits and ingests started jobs; run N copies for N workers
 ```
 
 Sample data (100k rows, seeded, with an answer key): `pnpm generate --sales 100000 --seed 42 --out data/`. Formats: [docs/file-formats.md](docs/file-formats.md).
@@ -31,8 +31,10 @@ curl -s -X POST localhost:3000/jobs -H "$AUTH" -H 'content-type: application/jso
 curl -X PUT --data-binary @data/sales.csv "$(jq -r .uploads.sales.url job.json)"
 curl -X PUT --data-binary @data/bank.csv  "$(jq -r .uploads.bank.url job.json)"
 curl -X POST -H "$AUTH" localhost:3000/jobs/$(jq -r .id job.json)/start   # queued, once
-curl -H "$AUTH" localhost:3000/jobs/$(jq -r .id job.json)
+curl -H "$AUTH" localhost:3000/jobs/$(jq -r .id job.json)   # poll until status is ingested
 ```
+
+With the worker running, the job goes `queued`, `splitting`, `processing`, `ingested` (or `failed`, with `failureReason`, for example a wrong header). `totals` and `processed` in the response show the progress; rows that fail validation are counted in `processed.invalid` and stored in `row_errors` with the reason. On a laptop, 100k sales plus their credits ingest in about 2 seconds with one worker process. `WORKER_CONCURRENCY` (default 4) sets how many messages each queue loop handles at once.
 
 ## Scripts
 

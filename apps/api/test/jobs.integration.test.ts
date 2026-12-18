@@ -99,7 +99,12 @@ test('upload flow: create, PUT both files, start once, start again is a no-op', 
   expect(await drain()).toEqual([]);
 
   const get = await app.inject({ url: `/jobs/${job.id}`, headers: alice });
-  expect(get.json()).toMatchObject({ id: job.id, status: 'queued' });
+  expect(get.json()).toMatchObject({
+    id: job.id,
+    status: 'queued',
+    totals: { sales: null, bank: null },
+    processed: { sales: 0, bank: 0, invalid: { sales: 0, bank: 0 } },
+  });
   expect(get.json().queuedAt).not.toBeNull();
 });
 
