@@ -1,5 +1,6 @@
 // Times a job from start to reconciled with 1, 2 and 4 worker processes and checks every
-// result against the generator's answer key. Needs `docker compose up` and `pnpm migrate`,
+// result against the generator's answer key. With --kill, runs one job on 2 workers and kills
+// one of them with SIGKILL mid-ingestion instead. Needs `docker compose up` and `pnpm migrate`,
 // and no other worker consuming the queues.
 import { type ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -24,18 +25,24 @@ const { values } = parseArgs({
     runs: { type: 'string', default: '3' },
     sales: { type: 'string', default: '100000' },
     port: { type: 'string', default: '3100' },
+    kill: { type: 'boolean', default: false },
   },
 });
-const workerCounts = values.workers.split(',').map(Number);
+const workerCounts = (
+  values.kill && values.workers === '1,2,4' ? '2' : values.workers
+)
+  .split(',')
+  .map(Number);
 const runs = Number(values.runs);
 const sales = Number(values.sales);
 const port = Number(values.port);
 if (
   !workerCounts.every((n) => Number.isInteger(n) && n > 0) ||
-  ![runs, sales, port].every((n) => Number.isInteger(n) && n > 0)
+  ![runs, sales, port].every((n) => Number.isInteger(n) && n > 0) ||
+  (values.kill && !(workerCounts.length === 1 && (workerCounts[0] ?? 0) >= 2))
 ) {
   console.error(
-    'usage: pnpm bench [--workers 1,2,4] [--runs 3] [--sales 100000] [--port 3100]',
+    'usage: pnpm bench [--workers 1,2,4] [--runs 3] [--sales 100000] [--port 3100]\n       pnpm bench --kill [--workers 2]   (one count, at least 2)',
   );
   process.exit(2);
 }
@@ -76,10 +83,18 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await res.json()) as T;
 }
 
+type Job = JobView & {
+  id: string;
+  totals: { sales: number | null; bank: number | null };
+  processed: { sales: number; bank: number };
+};
+
 // Same path as the web app: create, upload both files to the presigned URLs, start, wait.
+// `watch` sees every poll; it makes the polling finer so the kill lands mid-ingestion.
 async function runJob(
   files: { sales: Uint8Array<ArrayBuffer>; bank: Uint8Array<ArrayBuffer> },
   contract: unknown,
+  watch?: (job: Job) => void,
 ) {
   const { id, uploads } = await call<{
     id: string;
@@ -93,8 +108,10 @@ async function runJob(
     if (!res.ok) throw new Error(`upload ${f}: ${res.status}`);
   }
   await call(`/jobs/${id}/start`, { method: 'POST', body: '{}' });
-  for (const t0 = Date.now(); Date.now() - t0 < 180_000; await sleep(100)) {
-    const job = await call<JobView & { id: string }>(`/jobs/${id}`);
+  const every = watch ? 20 : 100;
+  for (const t0 = Date.now(); Date.now() - t0 < 180_000; await sleep(every)) {
+    const job = await call<Job>(`/jobs/${id}`);
+    watch?.(job);
     if (job.status === 'reconciled' || job.status === 'failed') return job;
   }
   throw new Error(`job ${id} did not finish in 180 s`);
@@ -164,6 +181,51 @@ const cpu = cpus();
 console.log(
   `${sales} sales | ${cpu[0]?.model} x${cpu.length}, ${Math.round(totalmem() / 2 ** 30)} GB | WORKER_CONCURRENCY=${process.env.WORKER_CONCURRENCY ?? 4} | ${runs} run(s) each`,
 );
+if (values.kill) {
+  try {
+    await killRun(workerCounts[0] as number);
+  } finally {
+    await stop(api);
+    await pool.end();
+  }
+  process.exit();
+}
+
+// Kills one worker with SIGKILL once 30% of the rows are stored. Its open transaction rolls
+// back, and the messages it held come back to the other workers after the visibility timeout.
+async function killRun(n: number) {
+  const workers = Array.from({ length: n }, () =>
+    start('apps/worker/src/main.ts'),
+  );
+  await sleep(2000);
+  let killed: { pct: number; afterMs: number } | undefined;
+  const job = await runJob(files, contract, (j) => {
+    const total = (j.totals.sales ?? 0) + (j.totals.bank ?? 0);
+    const { invalid } = j.processed;
+    const done =
+      j.processed.sales + j.processed.bank + invalid.sales + invalid.bank;
+    if (killed || !total || done < total * 0.3) return;
+    workers[0]?.kill('SIGKILL');
+    killed = {
+      pct: Math.round((done / total) * 100),
+      afterMs: Date.now() - Date.parse(j.queuedAt ?? ''),
+    };
+  });
+  const bad = mismatches(job, expected);
+  const p = phases(job);
+  console.log(
+    killed
+      ? `killed worker 1 of ${n} with SIGKILL at ${killed.pct}% of the rows, ${seconds(killed.afterMs)} after start`
+      : 'the job finished before 30% of the rows were seen: nothing was killed',
+  );
+  console.log(
+    `job ${job.status} in ${seconds(p.totalMs)} (ingest ${seconds(p.ingestMs)}, match ${seconds(p.matchMs)})${bad.length ? ` WRONG: ${bad.join('; ')}` : ', matches the answer key'}`,
+  );
+  if (!killed || bad.length) process.exitCode = 1;
+  await cleanup(pool, job.id);
+  await Promise.all(workers.map(stop));
+}
+
 const rows: {
   n: number;
   totalMs: number;
