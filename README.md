@@ -1,8 +1,43 @@
 # recon
 
-Asynchronous reconciliation of card transactions: acquirer file vs. bank statement (up to 100k rows).
+Reconciles card sales with the bank statement: the acquirer's file says what should be paid, the bank's says what was paid, and recon lists every installment that is missing, short, charged above the contracted fee, paid twice or unexpected. It handles 100,000 sales in about 2 seconds on a laptop.
 
-Status: work in progress. Upload, ingestion, matching, live progress, the web app and monitoring work.
+It is a portfolio project about asynchronous processing that has to stay correct when things fail: files go straight to S3, a job crosses two SQS queues and any number of workers, progress reaches the browser live, and a worker killed mid-job changes the time, not the result.
+
+**Stack:** Node 24 and TypeScript, Fastify, PostgreSQL 17, S3 and SQS (SeaweedFS and ElasticMQ locally), React and Vite, OpenTelemetry with Grafana, Vitest, Biome, Docker Compose. Everything runs locally at no cost ([ADR 1](docs/adr/0001-local-aws-emulators.md)).
+
+```mermaid
+flowchart LR
+  web[Web app] -- "upload URLs, start" --> api[API]
+  web -- "files" --> s3[(S3)]
+  api -. "live progress, WebSocket" .-> web
+  api -- "job" --> jobsq[[jobs queue]]
+  jobsq --> w["Workers ×N<br/>split · store batches · match"]
+  w -- "batches of 1,000 rows" --> chunksq[[chunks queue]]
+  chunksq --> w
+  w -- "reads as a stream" --> s3
+  w -- "idempotent writes" --> db[(PostgreSQL)]
+  db -. "LISTEN/NOTIFY" .-> api
+  jobsq & chunksq -- "after 3 failures" --> dlq[[dead-letter queues]]
+```
+
+Every piece, the end-to-end flow, the data model and the matching rules: [docs/architecture.md](docs/architecture.md). Each decision has an ADR in [docs/adr](docs/adr).
+
+## Design questions
+
+**How does it avoid processing something twice?** Queues deliver at least once, so every consumer expects repeats. Rows are keyed by `(job_id, line)` and inserted with `ON CONFLICT DO NOTHING`; the job's progress counters grow, in the same transaction, only by the rows that call really inserted. Every status change is a conditional `UPDATE` (`WHERE status = 'processing'`), so a repeated message finds nothing to change. Matching deletes and rebuilds the job's findings in one transaction. The crash test redelivers the batches of a killed worker and the result still matches the answer key ([ADR 6](docs/adr/0006-splitter-inside-the-worker.md), [ADR 12](docs/adr/0012-benchmark-and-crash-test.md)).
+
+**How does it control concurrency?** Batches of one job run in parallel on every worker and write different lines; they only share the job row, updated with `SET processed_sales = processed_sales + n`. Exactly one batch can move the job from `processing` to `ingested`, and only that one queues matching. A producer publishes before its `COMMIT`, so a failed publish rolls the change back; the consumer locks the job row first (`SELECT ... FOR UPDATE`) and so waits until that commit lands instead of reading the old state ([ADR 4](docs/adr/0004-direct-upload-with-presigned-urls.md), [ADR 7](docs/adr/0007-reconciliation-rules.md)).
+
+**What happens to messages that keep failing?** A failed message is not deleted: it comes back after the 60 s visibility timeout, and after 3 attempts it moves to `jobs-dlq` or `chunks-dlq`. The job stays in `processing` instead of finishing with missing rows, and Grafana raises an alert. Once the cause is fixed, `pnpm redrive <jobs|chunks>` moves the messages back, deleting each from the dead-letter queue only after it was sent. Bad data is not a failure: an invalid row is stored in `row_errors` with its reason and the job goes on, while a file with the wrong header fails the job at once with a reason, since retrying cannot fix it ([ADR 9](docs/adr/0009-csv-report-and-dlq-redrive.md)).
+
+**How does it stay consistent?** Each batch is one transaction: rows, rejected rows and counters commit together or not at all. Matching is one set-based SQL statement in one transaction that writes the findings, the summary and the final status. Money is integer cents and fees are basis points, never floats ([ADR 2](docs/adr/0002-money-as-integer-cents.md)). The sample data comes with an answer key, and every benchmark run is checked against it: counts and cents of each kind of discrepancy, pending installments and invalid rows ([ADR 7](docs/adr/0007-reconciliation-rules.md)).
+
+**How are the workers sized?** Workers keep no state, so scaling is starting more processes; each one handles `WORKER_CONCURRENCY` messages per queue (4 by default), and splitting and batches run in separate loops so a long split never starves batches. With 1, 2 and 4 workers a 100k job takes 1.95, 1.57 and 1.45 s: one worker splits a job, reading the files in order, and every batch writes to the same Postgres, so more workers help less each time. On the dashboard, a `chunks` queue that keeps growing is the sign to add workers; Postgres is the next limit ([Performance](#performance), [ADR 12](docs/adr/0012-benchmark-and-crash-test.md)).
+
+**How is it monitored?** OpenTelemetry in the API and the worker, with Grafana in the compose file: one trace per job across the API, both queues and every batch, metrics for throughput, stage durations and queue depth, logs linked to their trace, and an alert on the dead-letter queues ([Monitoring](#monitoring), [ADR 13](docs/adr/0013-observability-with-opentelemetry.md)).
+
+**How are throughput and latency measured?** Latency comes from the job's own timestamps, written by the workers: `queued_at` to `ingested_at` is ingestion, `ingested_at` to `reconciled_at` is matching. `pnpm bench` runs the job the way the web app does, 5 times per group, and reports the median and the slowest run after checking each result against the answer key. In Grafana the same timestamps feed a histogram (p50 and p95 per stage), and throughput is the rate of rows stored, counted after each commit: about 100,000 rows per second for 100k sales plus 88k credits with one worker.
 
 ## Run locally
 
@@ -29,57 +64,7 @@ pnpm --filter @recon/web dev      # http://localhost:5173
 
 Three screens, in Brazilian Portuguese: start a reconciliation (choose the two files, which are checked in the browser before upload, and type the contract fees or load `contract.json` from the generator), follow it live, and work through the result (totals, charts, a filterable list of what did not match, CSV download). The sidebar switches between the two demo users. Design and decisions: [ADR 10](docs/adr/0010-web-app.md), layout in [docs/design/recon.pen](docs/design/recon.pen).
 
-The rest of this page shows the same flow through the API.
-
-## Upload flow
-
-Demo users (dev only, see [ADR 5](docs/adr/0005-simplified-authentication.md)): `alice` with token `alice-dev-token`, `bob` with token `bob-dev-token`.
-
-```sh
-pnpm generate --sales 1000 --seed 1 --out data/
-AUTH="Authorization: Bearer alice-dev-token"
-curl -s -X POST localhost:3000/jobs -H "$AUTH" -H 'content-type: application/json' \
-  -d "{\"contract\": $(cat data/contract.json)}" > job.json     # 201: id + presigned PUT URLs
-curl -X PUT --data-binary @data/sales.csv "$(jq -r .uploads.sales.url job.json)"
-curl -X PUT --data-binary @data/bank.csv  "$(jq -r .uploads.bank.url job.json)"
-curl -X POST -H "$AUTH" localhost:3000/jobs/$(jq -r .id job.json)/start   # queued, once
-curl -H "$AUTH" localhost:3000/jobs/$(jq -r .id job.json)   # poll until status is reconciled
-```
-
-With the worker running, the job goes `queued`, `splitting`, `processing`, `ingested`, `matching`, `reconciled` (or `failed`, with `failureReason`, for example a wrong header). `totals` and `processed` in the response show the progress; rows that fail validation are counted in `processed.invalid` and stored in `row_errors` with the reason. Matching rules: [ADR 7](docs/adr/0007-reconciliation-rules.md). On a laptop, 100k sales plus their credits go from `start` to `reconciled` in about 2 seconds with one worker process ([Performance](#performance)). `WORKER_CONCURRENCY` (default 4) sets how many messages each queue loop handles at once.
-
-## Live progress
-
-Instead of polling, open a WebSocket on the job: `ws://localhost:3000/jobs/:id/events`. Browsers cannot set headers on a WebSocket, so the first message must be the token (no message within 5 seconds closes the socket with code `4401`; a job that is not yours or does not exist closes with `4404`). The server sends a `snapshot` (same shape as `GET /jobs/:id`), then a `progress` event on every change of status or counters, and closes with `1000` after `reconciled` or `failed`. Events are at most once, so after a reconnect rely on the new snapshot ([ADR 8](docs/adr/0008-real-time-progress-with-listen-notify.md)).
-
-```sh
-ID=$(jq -r .id job.json)
-# create and upload as above, then in a second terminal start the job while this runs:
-node -e '
-const ws = new WebSocket(`ws://localhost:3000/jobs/${process.argv[1]}/events`);
-ws.onopen = () => ws.send(JSON.stringify({ token: "alice-dev-token" }));
-ws.onmessage = (e) => console.log(e.data);
-ws.onclose = (e) => console.log("closed", e.code);
-' "$ID"
-# or: npx wscat -c ws://localhost:3000/jobs/$ID/events, then paste {"token":"alice-dev-token"}
-```
-
-## Result
-
-When the job is `reconciled`, `GET /jobs/:id` includes `reconciledAt` and `summary`: the cutoff date (last date of the bank statement), and for each type (`missing_credit`, `amount_mismatch`, `fee_above_contract`, `duplicate_credit`, `unexpected_credit`) the `count` and the `cents` at stake, plus `pending` (installments not due yet at the cutoff: count and cents to receive; not a discrepancy). The summary also has the sale `period` (`from`, `to`), line counts per side (`sales`: total, matched, pending, mismatched; `bank`: total, matched, mismatched), and the discrepancies by `byBrand` (`unknown` for bank credits without a sale) and by `byDueDate` (the sale's expected payment date, or the credit date), each with `count` and `cents`. `GET /jobs?limit=20` lists your jobs, newest first, and every job includes its `contract`. The findings are listed, for the job owner only, with cursor pagination:
-
-```sh
-curl -H "$AUTH" "localhost:3000/jobs/$ID/discrepancies?type=missing_credit&limit=100"   # { items, nextCursor }
-curl -H "$AUTH" "localhost:3000/jobs/$ID/discrepancies?cursor=<nextCursor>"             # limit up to 500
-curl -H "$AUTH" "localhost:3000/jobs/$ID/discrepancies?nsu=123456"                       # exact NSU; items carry saleDate, brand, modality, expectedPaymentDate
-```
-
-The full report is a CSV (`;` separator and decimal comma, like the input files), streamed so even 100k findings download in well under a second. It answers `409` until the job is `reconciled`. Columns: `type`, `nsu`, `installment`, `sales_line`, `bank_line`, `sale_date`, `brand`, `modality`, `expected_payment_date`, `expected_amount`, `actual_amount`, `difference` ([ADR 9](docs/adr/0009-csv-report-and-dlq-redrive.md)):
-
-```sh
-curl -H "$AUTH" -o report.csv "localhost:3000/jobs/$ID/discrepancies.csv"
-curl -H "$AUTH" -o missing.csv "localhost:3000/jobs/$ID/discrepancies.csv?type=missing_credit"
-```
+The same flow through the API, with `curl`: [docs/api.md](docs/api.md).
 
 ## Failed messages
 

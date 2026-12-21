@@ -1,0 +1,53 @@
+# API
+
+The web app uses this API; everything it does can be done with `curl`. Start the stack, the API and a worker first ([Run locally](../README.md#run-locally)).
+
+## Upload
+
+Demo users (dev only, see [ADR 5](adr/0005-simplified-authentication.md)): `alice` with token `alice-dev-token`, `bob` with token `bob-dev-token`.
+
+```sh
+pnpm generate --sales 1000 --seed 1 --out data/
+AUTH="Authorization: Bearer alice-dev-token"
+curl -s -X POST localhost:3000/jobs -H "$AUTH" -H 'content-type: application/json' \
+  -d "{\"contract\": $(cat data/contract.json)}" > job.json     # 201: id + presigned PUT URLs
+curl -X PUT --data-binary @data/sales.csv "$(jq -r .uploads.sales.url job.json)"
+curl -X PUT --data-binary @data/bank.csv  "$(jq -r .uploads.bank.url job.json)"
+curl -X POST -H "$AUTH" localhost:3000/jobs/$(jq -r .id job.json)/start   # queued, once
+curl -H "$AUTH" localhost:3000/jobs/$(jq -r .id job.json)   # poll until status is reconciled
+```
+
+With the worker running, the job goes `queued`, `splitting`, `processing`, `ingested`, `matching`, `reconciled` (or `failed`, with `failureReason`, for example a wrong header). `totals` and `processed` in the response show the progress; rows that fail validation are counted in `processed.invalid` and stored in `row_errors` with the reason. Matching rules: [ADR 7](adr/0007-reconciliation-rules.md). On a laptop, 100k sales plus their credits go from `start` to `reconciled` in about 2 seconds with one worker process ([Performance](../README.md#performance)). `WORKER_CONCURRENCY` (default 4) sets how many messages each queue loop handles at once.
+
+## Live progress
+
+Instead of polling, open a WebSocket on the job: `ws://localhost:3000/jobs/:id/events`. Browsers cannot set headers on a WebSocket, so the first message must be the token (no message within 5 seconds closes the socket with code `4401`; a job that is not yours or does not exist closes with `4404`). The server sends a `snapshot` (same shape as `GET /jobs/:id`), then a `progress` event on every change of status or counters, and closes with `1000` after `reconciled` or `failed`. Events are at most once, so after a reconnect rely on the new snapshot ([ADR 8](adr/0008-real-time-progress-with-listen-notify.md)).
+
+```sh
+ID=$(jq -r .id job.json)
+# create and upload as above, then in a second terminal start the job while this runs:
+node -e '
+const ws = new WebSocket(`ws://localhost:3000/jobs/${process.argv[1]}/events`);
+ws.onopen = () => ws.send(JSON.stringify({ token: "alice-dev-token" }));
+ws.onmessage = (e) => console.log(e.data);
+ws.onclose = (e) => console.log("closed", e.code);
+' "$ID"
+# or: npx wscat -c ws://localhost:3000/jobs/$ID/events, then paste {"token":"alice-dev-token"}
+```
+
+## Result
+
+When the job is `reconciled`, `GET /jobs/:id` includes `reconciledAt` and `summary`: the cutoff date (last date of the bank statement), and for each type (`missing_credit`, `amount_mismatch`, `fee_above_contract`, `duplicate_credit`, `unexpected_credit`) the `count` and the `cents` at stake, plus `pending` (installments not due yet at the cutoff: count and cents to receive; not a discrepancy). The summary also has the sale `period` (`from`, `to`), line counts per side (`sales`: total, matched, pending, mismatched; `bank`: total, matched, mismatched), and the discrepancies by `byBrand` (`unknown` for bank credits without a sale) and by `byDueDate` (the sale's expected payment date, or the credit date), each with `count` and `cents`. `GET /jobs?limit=20` lists your jobs, newest first, and every job includes its `contract`. The findings are listed, for the job owner only, with cursor pagination:
+
+```sh
+curl -H "$AUTH" "localhost:3000/jobs/$ID/discrepancies?type=missing_credit&limit=100"   # { items, nextCursor }
+curl -H "$AUTH" "localhost:3000/jobs/$ID/discrepancies?cursor=<nextCursor>"             # limit up to 500
+curl -H "$AUTH" "localhost:3000/jobs/$ID/discrepancies?nsu=123456"                       # exact NSU; items carry saleDate, brand, modality, expectedPaymentDate
+```
+
+The full report is a CSV (`;` separator and decimal comma, like the input files), streamed so even 100k findings download in well under a second. It answers `409` until the job is `reconciled`. Columns: `type`, `nsu`, `installment`, `sales_line`, `bank_line`, `sale_date`, `brand`, `modality`, `expected_payment_date`, `expected_amount`, `actual_amount`, `difference` ([ADR 9](adr/0009-csv-report-and-dlq-redrive.md)):
+
+```sh
+curl -H "$AUTH" -o report.csv "localhost:3000/jobs/$ID/discrepancies.csv"
+curl -H "$AUTH" -o missing.csv "localhost:3000/jobs/$ID/discrepancies.csv?type=missing_credit"
+```
