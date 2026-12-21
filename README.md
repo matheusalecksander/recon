@@ -2,14 +2,14 @@
 
 Asynchronous reconciliation of card transactions: acquirer file vs. bank statement (up to 100k rows).
 
-Status: work in progress. Upload, ingestion, matching, live progress and the web app work.
+Status: work in progress. Upload, ingestion, matching, live progress, the web app and monitoring work.
 
 ## Run locally
 
 Prerequisites: Node 24, pnpm, Docker.
 
 ```sh
-docker compose up -d --wait   # Postgres, S3 (SeaweedFS), SQS (ElasticMQ)
+docker compose up -d --wait   # Postgres, S3 (SeaweedFS), SQS (ElasticMQ), Grafana (otel-lgtm)
 pnpm i
 cp .env.example .env
 pnpm migrate                      # creates tables and two demo users
@@ -116,18 +116,33 @@ Why it is organized this way, and why there is no ORM: [ADR 11](docs/adr/0011-co
 
 `pnpm bench --kill` kills one of two workers with `SIGKILL` mid-ingestion: the job still reconciles with the right numbers, about 60 s later, when the queue hands the dead worker's messages to the other one. The benchmark also found two problems: stopping a worker delayed the next job by a minute (fixed), and matching sometimes waits 1 s for autovacuum (the 2.65 s run, not fixed yet). Method, machine and findings: [ADR 12](docs/adr/0012-benchmark-and-crash-test.md).
 
+## Monitoring
+
+The API and the worker send traces, metrics and logs with OpenTelemetry to `grafana/otel-lgtm`, which runs in the compose file. Open Grafana at http://localhost:3001: the home page is the `recon` dashboard.
+
+![recon dashboard in Grafana](docs/images/grafana-dashboard.png)
+
+- **One trace per job.** The trace context travels inside each queue message, so one trace runs from `POST /jobs/:id/start` through the split, every batch and matching, with each SQL statement. The dashboard lists recent jobs, and each one opens its trace in Tempo.
+- **Metrics:** rows per second (stored and rejected), duration of ingestion, matching and the whole job, jobs reconciled or failed, messages handled or failed, and the depth of each queue and dead-letter queue.
+- **Logs** carry `trace_id` and go to Loki, so a worker error opens the trace of the job that caused it.
+- **Alert:** a message in `jobs-dlq` or `chunks-dlq` fires `Mensagens na fila de mensagens mortas` (fix the cause, then `pnpm redrive`).
+
+![trace of one 100k job](docs/images/grafana-trace.png)
+
+Telemetry is on only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (it is in `.env.example`); `pnpm bench --otel` measured its cost within noise. Dashboard and alert live in `infra/grafana/`. For production, point the same variables at a Collector or a hosted backend; the code does not change. Decisions, numbers and limits: [ADR 13](docs/adr/0013-observability-with-opentelemetry.md).
+
 ## Scripts
 
-| Script                  | What it does                                  |
-| ----------------------- | --------------------------------------------- |
-| `pnpm format`           | Format with Biome                             |
-| `pnpm lint`             | Biome check                                   |
-| `pnpm typecheck`        | `tsc --noEmit` in every package               |
-| `pnpm migrate`          | Apply SQL migrations (`apps/api/migrations`)  |
-| `pnpm redrive`          | Move dead-lettered messages back to the queue |
-| `pnpm bench`            | Time 1, 2 and 4 workers; `--kill` crashes one |
-| `pnpm test`             | Unit tests                                    |
-| `pnpm test:integration` | Integration tests (needs `docker compose up`) |
+| Script                  | What it does                                                               |
+| ----------------------- | -------------------------------------------------------------------------- |
+| `pnpm format`           | Format with Biome                                                          |
+| `pnpm lint`             | Biome check                                                                |
+| `pnpm typecheck`        | `tsc --noEmit` in every package                                            |
+| `pnpm migrate`          | Apply SQL migrations (`apps/api/migrations`)                               |
+| `pnpm redrive`          | Move dead-lettered messages back to the queue                              |
+| `pnpm bench`            | Time 1, 2 and 4 workers; `--kill` crashes one, `--otel` turns on telemetry |
+| `pnpm test`             | Unit tests                                                                 |
+| `pnpm test:integration` | Integration tests (needs `docker compose up`)                              |
 
 The AWS SDK reads its endpoints from `AWS_ENDPOINT_URL_S3` and `AWS_ENDPOINT_URL_SQS`;
 remove them from the env to run against real AWS.
