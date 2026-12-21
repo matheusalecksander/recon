@@ -14,7 +14,7 @@ import {
   SpanStatusCode,
   trace,
 } from '@opentelemetry/api';
-import type { loadConfig } from '@recon/core/infra';
+import { type loadConfig, observeQueues } from '@recon/core/infra';
 import type pg from 'pg';
 import type { Logger } from 'pino';
 import { z } from 'zod';
@@ -101,13 +101,9 @@ export async function runWorker(opts: {
   const chunks = async (m: Message) =>
     ingest(pool, chunkSchema.parse(JSON.parse(m.Body ?? '')), onIngested);
 
-  metrics.observeQueues(
-    sqs,
-    [config.SQS_JOBS_QUEUE, config.SQS_CHUNKS_QUEUE].flatMap((q) => [
-      q,
-      `${q}-dlq`,
-    ]),
-  );
+  const queues = [config.SQS_JOBS_QUEUE, config.SQS_CHUNKS_QUEUE];
+  observeQueues(sqs, queues);
+  metrics.initCounters(queues);
 
   // Each queue gets its own loop, so a long split never starves batch processing.
   await Promise.all([

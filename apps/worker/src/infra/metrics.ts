@@ -1,12 +1,6 @@
 // Business metrics of the worker (ADR 13). Without the OpenTelemetry SDK loaded every
 // instrument is a no-op, so tests and plain runs pay nothing.
-import {
-  GetQueueAttributesCommand,
-  GetQueueUrlCommand,
-  type SQSClient,
-} from '@aws-sdk/client-sqs';
-import { context, metrics } from '@opentelemetry/api';
-import { suppressTracing } from '@opentelemetry/core';
+import { metrics } from '@opentelemetry/api';
 
 const meter = metrics.getMeter('recon-worker');
 
@@ -25,6 +19,17 @@ export const jobs = meter.createCounter('recon.jobs', {
   description: 'Jobs that reached a final state, by status',
   unit: '{job}',
 });
+
+// Every series starts at zero when the worker starts. Otherwise a series appears already at 1 and
+// Prometheus increase() misses that first step, which undercounts short-lived workers.
+export function initCounters(queues: string[]) {
+  for (const file of ['sales', 'bank'])
+    for (const outcome of ['stored', 'rejected'])
+      rows.add(0, { file, outcome });
+  for (const queue of queues)
+    for (const outcome of ['ok', 'failed']) messages.add(0, { queue, outcome });
+  for (const status of ['reconciled', 'failed']) jobs.add(0, { status });
+}
 
 // From the job's own timestamps: ingest is start to ingested (split plus every batch).
 export const jobDuration = meter.createHistogram('recon.job.duration', {
@@ -52,47 +57,4 @@ export function recordReconciled(t: {
   stage('match', t.ingested_at, t.reconciled_at);
   stage('total', t.queued_at, t.reconciled_at);
   jobs.add(1, { status: 'reconciled' });
-}
-
-// Depth of the queues and their dead-letter queues, read when metrics are exported. Every worker
-// reports the same values, so dashboards take the max per queue, not the sum.
-export function observeQueues(sqs: SQSClient, queueNames: string[]) {
-  const urls = new Map<string, string | undefined>();
-  meter
-    .createObservableGauge('recon.queue.messages', {
-      description: 'Messages in each queue: visible (waiting) or in flight',
-      unit: '{message}',
-    })
-    .addCallback((result) =>
-      // Reading the depth is not work worth a trace; keep its SQS calls out of Tempo.
-      context.with(suppressTracing(context.active()), async () => {
-        for (const queue of queueNames) {
-          try {
-            if (!urls.has(queue))
-              urls.set(
-                queue,
-                (await sqs.send(new GetQueueUrlCommand({ QueueName: queue })))
-                  .QueueUrl,
-              );
-            const { Attributes = {} } = await sqs.send(
-              new GetQueueAttributesCommand({
-                QueueUrl: urls.get(queue),
-                AttributeNames: [
-                  'ApproximateNumberOfMessages',
-                  'ApproximateNumberOfMessagesNotVisible',
-                ],
-              }),
-            );
-            result.observe(Number(Attributes.ApproximateNumberOfMessages), {
-              queue,
-              state: 'visible',
-            });
-            result.observe(
-              Number(Attributes.ApproximateNumberOfMessagesNotVisible),
-              { queue, state: 'in_flight' },
-            );
-          } catch {} // the queue is unreachable: report nothing rather than a false zero
-        }
-      }),
-    );
 }

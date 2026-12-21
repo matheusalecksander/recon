@@ -3,6 +3,8 @@ import { S3Client } from '@aws-sdk/client-s3';
 import { SQSClient } from '@aws-sdk/client-sqs';
 import { z } from 'zod';
 
+export { observeQueues } from './queue-depth.ts';
+
 const schema = z.object({
   DATABASE_URL: z.string().min(1),
   S3_BUCKET: z.string().min(1),
