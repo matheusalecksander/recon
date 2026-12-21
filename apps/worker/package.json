@@ -3,14 +3,15 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node --env-file=../../.env --watch src/main.ts",
-    "start": "node src/main.ts",
+    "dev": "OTEL_SERVICE_NAME=recon-worker node --env-file=../../.env --import @recon/core/telemetry --watch src/main.ts",
+    "start": "OTEL_SERVICE_NAME=recon-worker node --import @recon/core/telemetry src/main.ts",
     "redrive": "node --env-file-if-exists=../../.env src/redrive/cli.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1192.0",
     "@aws-sdk/client-sqs": "^3.1192.0",
+    "@opentelemetry/api": "^1.10.0",
     "@recon/core": "workspace:*",
     "pg": "^8.23.1",
     "pino": "^10.4.0",

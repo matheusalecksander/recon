@@ -4,7 +4,8 @@
   "type": "module",
   "exports": {
     "./domain": "./src/domain/index.ts",
-    "./infra": "./src/infra/index.ts"
+    "./infra": "./src/infra/index.ts",
+    "./telemetry": "./src/infra/telemetry.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"
@@ -12,6 +13,13 @@
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1192.0",
     "@aws-sdk/client-sqs": "^3.1192.0",
+    "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/instrumentation": "^0.303.0",
+    "@opentelemetry/instrumentation-aws-sdk": "^0.82.0",
+    "@opentelemetry/instrumentation-http": "^0.303.0",
+    "@opentelemetry/instrumentation-pg": "^0.80.0",
+    "@opentelemetry/instrumentation-pino": "^0.73.0",
+    "@opentelemetry/sdk-node": "^0.303.0",
     "zod": "^4.6.7"
   }
 }

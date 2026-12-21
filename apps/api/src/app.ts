@@ -1,6 +1,7 @@
 import { HeadBucketCommand } from '@aws-sdk/client-s3';
 import { GetQueueUrlCommand } from '@aws-sdk/client-sqs';
 import websocket from '@fastify/websocket';
+import { trace } from '@opentelemetry/api';
 import { createS3, createSqs, type loadConfig } from '@recon/core/infra';
 import Fastify from 'fastify';
 import { addAuth } from './auth/auth.ts';
@@ -24,6 +25,15 @@ export function buildApp(
     await pool.end();
     s3.destroy();
     sqs.destroy();
+  });
+
+  // The HTTP instrumentation names server spans after the method only; add the route template
+  // so traces read "POST /jobs/:id/start". A no-op when telemetry is off.
+  app.addHook('onRequest', async (req) => {
+    const route = req.routeOptions.url;
+    if (!route) return;
+    trace.getActiveSpan()?.updateName(`${req.method} ${route}`);
+    trace.getActiveSpan()?.setAttribute('http.route', route);
   });
 
   addAuth(app, pool);

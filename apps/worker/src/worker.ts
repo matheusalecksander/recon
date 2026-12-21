@@ -7,6 +7,13 @@ import {
   SendMessageCommand,
   type SQSClient,
 } from '@aws-sdk/client-sqs';
+import {
+  context,
+  propagation,
+  SpanKind,
+  SpanStatusCode,
+  trace,
+} from '@opentelemetry/api';
 import type { loadConfig } from '@recon/core/infra';
 import type pg from 'pg';
 import type { Logger } from 'pino';
@@ -14,6 +21,15 @@ import { z } from 'zod';
 import { chunkSchema, ingestChunk } from './ingest/ingest.ts';
 import { reconcileJob } from './reconcile/reconcile.ts';
 import { splitJob } from './split/splitter.ts';
+
+const tracer = trace.getTracer('recon-worker');
+
+// Reads the trace context the producer's SQS instrumentation wrote into the message attributes.
+const attributeGetter = {
+  keys: (carrier: Message['MessageAttributes']) => Object.keys(carrier ?? {}),
+  get: (carrier: Message['MessageAttributes'], key: string) =>
+    carrier?.[key]?.StringValue,
+};
 
 // A message without `step` means split (the original format); `reconcile` runs the matching.
 const jobMessageSchema = z.object({
@@ -108,30 +124,56 @@ export async function runWorker(opts: {
           MaxNumberOfMessages: Math.min(10, config.WORKER_CONCURRENCY),
           WaitTimeSeconds: waitSeconds,
           VisibilityTimeout: opts.visibilityTimeout,
+          MessageAttributeNames: ['All'], // carries the producer's trace context
         }),
       );
       await Promise.all(
-        Messages.map(async (m) => {
-          try {
-            await handle(m);
-            await sqs.send(
-              new DeleteMessageCommand({
-                QueueUrl,
-                ReceiptHandle: m.ReceiptHandle,
-              }),
-            );
-          } catch (err) {
-            log.error(
-              {
-                err,
-                queue: queueName,
-                messageId: m.MessageId,
-                body: m.Body?.slice(0, 200),
+        Messages.map((m) =>
+          // One span per message, child of the send that produced it, so a job's whole run
+          // (start, split, every batch, matching) is a single trace. A no-op without the SDK.
+          tracer.startActiveSpan(
+            `${queueName} process`,
+            {
+              kind: SpanKind.CONSUMER,
+              attributes: {
+                'messaging.system': 'aws_sqs',
+                'messaging.destination.name': queueName,
+                'messaging.operation.type': 'process',
+                'messaging.message.id': m.MessageId ?? '',
               },
-              'message failed, left for redelivery',
-            );
-          }
-        }),
+            },
+            propagation.extract(
+              context.active(),
+              m.MessageAttributes,
+              attributeGetter,
+            ),
+            async (span) => {
+              try {
+                await handle(m);
+                await sqs.send(
+                  new DeleteMessageCommand({
+                    QueueUrl,
+                    ReceiptHandle: m.ReceiptHandle,
+                  }),
+                );
+              } catch (err) {
+                log.error(
+                  {
+                    err,
+                    queue: queueName,
+                    messageId: m.MessageId,
+                    body: m.Body?.slice(0, 200),
+                  },
+                  'message failed, left for redelivery',
+                );
+                span.recordException(err as Error);
+                span.setStatus({ code: SpanStatusCode.ERROR });
+              } finally {
+                span.end();
+              }
+            },
+          ),
+        ),
       );
     }
   }

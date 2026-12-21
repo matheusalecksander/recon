@@ -3,9 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node --env-file=../../.env --watch src/main.ts",
+    "dev": "OTEL_SERVICE_NAME=recon-api node --env-file=../../.env --import @recon/core/telemetry --watch src/main.ts",
     "migrate": "node --env-file-if-exists=../../.env src/infra/migrate.ts",
-    "start": "node src/main.ts",
+    "start": "OTEL_SERVICE_NAME=recon-api node --import @recon/core/telemetry src/main.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -13,6 +13,7 @@
     "@aws-sdk/client-sqs": "^3.1192.0",
     "@aws-sdk/s3-request-presigner": "^3.1191.0",
     "@fastify/websocket": "^11.3.8",
+    "@opentelemetry/api": "^1.10.0",
     "@recon/core": "workspace:*",
     "fastify": "^5.12.10",
     "pg": "^8.23.1",
