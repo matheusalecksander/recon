@@ -1,5 +1,6 @@
 import type pg from 'pg';
 import * as jobsRepo from '../infra/jobs.repo.ts';
+import * as metrics from '../infra/metrics.ts';
 import * as reconcileRepo from './reconcile.repo.ts';
 
 export const DISCREPANCY_TYPES = [
@@ -77,8 +78,9 @@ export async function reconcileJob(pool: pg.Pool, jobId: string) {
       byBrand,
       byDueDate,
     };
-    await jobsRepo.markReconciled(db, jobId, summary);
+    const done = await jobsRepo.markReconciled(db, jobId, summary);
     await db.query('COMMIT');
+    if (done) metrics.recordReconciled(done);
   } catch (err) {
     await db.query('ROLLBACK').catch(() => {});
     throw err;

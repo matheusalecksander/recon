@@ -9,6 +9,7 @@ import {
 import { BANK_HEADER, SALE_HEADER } from '@recon/core/domain';
 import type pg from 'pg';
 import * as jobsRepo from '../infra/jobs.repo.ts';
+import * as metrics from '../infra/metrics.ts';
 import { completeJob, type OnIngested } from '../ingest/ingest.ts';
 import { FileError, splitLines } from './split.ts';
 
@@ -89,5 +90,6 @@ export async function splitJob(deps: Deps, jobId: string) {
   } catch (err) {
     if (!(err instanceof FileError)) throw err;
     await jobsRepo.markFailed(pool, jobId, err.message);
+    metrics.jobs.add(1, { status: 'failed' });
   }
 }

@@ -94,10 +94,17 @@ export async function markMatching(
   return rows[0];
 }
 
+// Returns the job's timestamps, for the stage durations; undefined if it was not matching.
 export async function markReconciled(db: Db, id: string, summary: unknown) {
-  await db.query(
+  const { rows } = await db.query<{
+    queued_at: Date | null;
+    ingested_at: Date | null;
+    reconciled_at: Date;
+  }>(
     `UPDATE jobs SET status = 'reconciled', reconciled_at = now(), summary = $2
-     WHERE id = $1 AND status = 'matching'`,
+     WHERE id = $1 AND status = 'matching'
+     RETURNING queued_at, ingested_at, reconciled_at`,
     [id, summary],
   );
+  return rows[0];
 }

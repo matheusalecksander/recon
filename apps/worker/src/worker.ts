@@ -18,6 +18,7 @@ import type { loadConfig } from '@recon/core/infra';
 import type pg from 'pg';
 import type { Logger } from 'pino';
 import { z } from 'zod';
+import * as metrics from './infra/metrics.ts';
 import { chunkSchema, ingestChunk } from './ingest/ingest.ts';
 import { reconcileJob } from './reconcile/reconcile.ts';
 import { splitJob } from './split/splitter.ts';
@@ -100,6 +101,14 @@ export async function runWorker(opts: {
   const chunks = async (m: Message) =>
     ingest(pool, chunkSchema.parse(JSON.parse(m.Body ?? '')), onIngested);
 
+  metrics.observeQueues(
+    sqs,
+    [config.SQS_JOBS_QUEUE, config.SQS_CHUNKS_QUEUE].flatMap((q) => [
+      q,
+      `${q}-dlq`,
+    ]),
+  );
+
   // Each queue gets its own loop, so a long split never starves batch processing.
   await Promise.all([
     poll(config.SQS_JOBS_QUEUE, jobs),
@@ -156,6 +165,7 @@ export async function runWorker(opts: {
                     ReceiptHandle: m.ReceiptHandle,
                   }),
                 );
+                metrics.messages.add(1, { queue: queueName, outcome: 'ok' });
               } catch (err) {
                 log.error(
                   {
@@ -166,6 +176,10 @@ export async function runWorker(opts: {
                   },
                   'message failed, left for redelivery',
                 );
+                metrics.messages.add(1, {
+                  queue: queueName,
+                  outcome: 'failed',
+                });
                 span.recordException(err as Error);
                 span.setStatus({ code: SpanStatusCode.ERROR });
               } finally {

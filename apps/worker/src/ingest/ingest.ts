@@ -8,6 +8,7 @@ import type pg from 'pg';
 import { z } from 'zod';
 import type { Db } from '../infra/db.ts';
 import * as jobsRepo from '../infra/jobs.repo.ts';
+import * as metrics from '../infra/metrics.ts';
 import * as rowsRepo from './rows.repo.ts';
 
 export const chunkSchema = z.object({
@@ -96,6 +97,8 @@ export async function ingestChunk(
     await jobsRepo.addProgress(db, jobId, file, inserted, rejected);
     await completeIfDone(db, jobId, onIngested);
     await db.query('COMMIT');
+    metrics.rows.add(inserted, { file, outcome: 'stored' });
+    metrics.rows.add(rejected, { file, outcome: 'rejected' });
   } catch (err) {
     await db.query('ROLLBACK');
     throw err;

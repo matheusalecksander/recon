@@ -26,6 +26,7 @@ const { values } = parseArgs({
     sales: { type: 'string', default: '100000' },
     port: { type: 'string', default: '3100' },
     kill: { type: 'boolean', default: false },
+    otel: { type: 'boolean', default: false },
   },
 });
 const workerCounts = (
@@ -42,7 +43,7 @@ if (
   (values.kill && !(workerCounts.length === 1 && (workerCounts[0] ?? 0) >= 2))
 ) {
   console.error(
-    'usage: pnpm bench [--workers 1,2,4] [--runs 3] [--sales 100000] [--port 3100]\n       pnpm bench --kill [--workers 2]   (one count, at least 2)',
+    'usage: pnpm bench [--workers 1,2,4] [--runs 3] [--sales 100000] [--port 3100] [--otel]\n       pnpm bench --kill [--workers 2]   (one count, at least 2)',
   );
   process.exit(2);
 }
@@ -53,8 +54,11 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const seconds = (ms: number) => `${(ms / 1000).toFixed(2)} s`;
 
 const children = new Set<ChildProcess>();
+// --otel loads OpenTelemetry in the API and the workers, to measure its cost and feed Grafana.
+const TELEMETRY = join(ROOT, 'packages/core/src/infra/telemetry.ts');
 function start(script: string, env: Record<string, string> = {}) {
-  const c = spawn(process.execPath, [join(ROOT, script)], {
+  const otel = values.otel ? ['--import', TELEMETRY] : [];
+  const c = spawn(process.execPath, [...otel, join(ROOT, script)], {
     env: { ...process.env, ...env },
     stdio: ['ignore', 'ignore', 'inherit'],
   });
@@ -164,7 +168,10 @@ const expected = JSON.parse(
 ) as Expected;
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
-const api = start('apps/api/src/main.ts', { PORT: String(port) });
+const api = start('apps/api/src/main.ts', {
+  PORT: String(port),
+  OTEL_SERVICE_NAME: 'recon-api',
+});
 for (let i = 0; ; i++) {
   if (i > 75) throw new Error(`API did not answer on ${API}/health`);
   if (
@@ -179,7 +186,7 @@ for (let i = 0; ; i++) {
 
 const cpu = cpus();
 console.log(
-  `${sales} sales | ${cpu[0]?.model} x${cpu.length}, ${Math.round(totalmem() / 2 ** 30)} GB | WORKER_CONCURRENCY=${process.env.WORKER_CONCURRENCY ?? 4} | ${runs} run(s) each`,
+  `${sales} sales | ${cpu[0]?.model} x${cpu.length}, ${Math.round(totalmem() / 2 ** 30)} GB | WORKER_CONCURRENCY=${process.env.WORKER_CONCURRENCY ?? 4} | OpenTelemetry ${values.otel ? 'on' : 'off'} | ${runs} run(s) each`,
 );
 if (values.kill) {
   try {
@@ -195,7 +202,7 @@ if (values.kill) {
 // back, and the messages it held come back to the other workers after the visibility timeout.
 async function killRun(n: number) {
   const workers = Array.from({ length: n }, () =>
-    start('apps/worker/src/main.ts'),
+    start('apps/worker/src/main.ts', { OTEL_SERVICE_NAME: 'recon-worker' }),
   );
   await sleep(2000);
   let killed: { pct: number; afterMs: number } | undefined;
@@ -235,7 +242,7 @@ const rows: {
 try {
   for (const n of workerCounts) {
     const workers = Array.from({ length: n }, () =>
-      start('apps/worker/src/main.ts'),
+      start('apps/worker/src/main.ts', { OTEL_SERVICE_NAME: 'recon-worker' }),
     );
     await sleep(2000); // let every worker reach its first long poll
     const mine: (typeof rows)[number] = [];
