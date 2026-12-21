@@ -4,6 +4,10 @@ Reconciles card sales with the bank statement: the acquirer's file says what sho
 
 It is a portfolio project about asynchronous processing that has to stay correct when things fail: files go straight to S3, a job crosses two SQS queues and any number of workers, progress reaches the browser live, and a worker killed mid-job changes the time, not the result.
 
+[![Demo: a 100k job, a worker killed mid-job, the result and Grafana](docs/demo/recon-demo.gif)](docs/demo/recon-demo.mp4)
+
+The demo, 55 s ([MP4](docs/demo/recon-demo.mp4)): a 100,000-sale job on two workers, one killed with `SIGKILL` mid-job, the 60 s wait for the queue to hand its batches to the other worker (sped up 10×), a result equal to the answer key, then the Grafana dashboard and the job's trace.
+
 **Stack:** Node 24 and TypeScript, Fastify, PostgreSQL 17, S3 and SQS (SeaweedFS and ElasticMQ locally), React and Vite, OpenTelemetry with Grafana, Vitest, Biome, Docker Compose. Everything runs locally at no cost ([ADR 1](docs/adr/0001-local-aws-emulators.md)).
 
 ```mermaid
