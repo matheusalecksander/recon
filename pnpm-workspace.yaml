@@ -1,6 +1,8 @@
 packages:
   - apps/*
   - packages/*
+allowBuilds:
+  protobufjs: false
 minimumReleaseAgeExclude:
   - "@aws-sdk/checksums@3.1002.11"
   - "@aws-sdk/client-s3@3.1192.0"

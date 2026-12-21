@@ -1,0 +1,36 @@
+# Fires while any dead-letter queue holds a message: a batch or a job gave up after 3 attempts.
+# Locally there is no contact point; the alert shows as firing in Grafana (ADR 13).
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: recon
+    folder: recon
+    interval: 10s
+    rules:
+      - uid: recon-dlq
+        title: Mensagens na fila de mensagens mortas
+        condition: B
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $values.A.Value }} mensagem(ns) nas filas de mensagens mortas"
+          description: Corrija a causa (logs do worker) e rode pnpm redrive <jobs|chunks>.
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: { from: 300, to: 0 }
+            model:
+              refId: A
+              expr: sum(max by (queue) (recon_queue_messages{queue=~".*-dlq"})) or vector(0)
+              instant: true
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }

@@ -65,3 +65,20 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+
+  # OpenTelemetry backend for development: collector, Prometheus, Tempo, Loki and Grafana in
+  # one container (ADR 13). Grafana is on 3001 because the API uses 3000.
+  otel:
+    image: grafana/otel-lgtm:0.44.0
+    ports: ["3001:3000", "4317:4317", "4318:4318"]
+    volumes:
+      - ./infra/grafana/dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/recon.yaml:ro
+      - ./infra/grafana/recon-dashboard.json:/otel-lgtm/grafana/conf/provisioning/dashboards/custom/recon-dashboard.json:ro
+      - ./infra/grafana/alerts.yaml:/otel-lgtm/grafana/conf/provisioning/alerting/recon.yaml:ro
+    environment:
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /otel-lgtm/grafana/conf/provisioning/dashboards/custom/recon-dashboard.json
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:3000/api/health"]
+      interval: 2s
+      timeout: 3s
+      retries: 60

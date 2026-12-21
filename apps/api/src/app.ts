@@ -1,7 +1,13 @@
 import { HeadBucketCommand } from '@aws-sdk/client-s3';
 import { GetQueueUrlCommand } from '@aws-sdk/client-sqs';
 import websocket from '@fastify/websocket';
-import { createS3, createSqs, type loadConfig } from '@recon/core/infra';
+import { trace } from '@opentelemetry/api';
+import {
+  createS3,
+  createSqs,
+  type loadConfig,
+  observeQueues,
+} from '@recon/core/infra';
 import Fastify from 'fastify';
 import { addAuth } from './auth/auth.ts';
 import { addDiscrepancyRoutes } from './discrepancies/routes.ts';
@@ -19,11 +25,22 @@ export function buildApp(
   const pool = createPool(config.DATABASE_URL);
   const s3 = createS3();
   const sqs = createSqs();
+  // Also reported here, so the queue depth is known when every worker is down.
+  observeQueues(sqs, [config.SQS_JOBS_QUEUE, config.SQS_CHUNKS_QUEUE]);
 
   app.addHook('onClose', async () => {
     await pool.end();
     s3.destroy();
     sqs.destroy();
+  });
+
+  // The HTTP instrumentation names server spans after the method only; add the route template
+  // so traces read "POST /jobs/:id/start". A no-op when telemetry is off.
+  app.addHook('onRequest', async (req) => {
+    const route = req.routeOptions.url;
+    if (!route) return;
+    trace.getActiveSpan()?.updateName(`${req.method} ${route}`);
+    trace.getActiveSpan()?.setAttribute('http.route', route);
   });
 
   addAuth(app, pool);
