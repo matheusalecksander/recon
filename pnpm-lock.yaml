@@ -58,6 +58,16 @@ importers:
         specifier: ^10.4.0
         version: 10.4.0
 
+  apps/bench:
+    dependencies:
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+
   apps/generator:
     dependencies:
       '@recon/core':

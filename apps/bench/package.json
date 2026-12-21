@@ -1,0 +1,15 @@
+{
+  "name": "@recon/bench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bench": "node --env-file-if-exists=../../.env src/main.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1"
+  }
+}

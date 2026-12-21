@@ -87,7 +87,7 @@ sequenceDiagram
   B->>A: GET /jobs/:id, /discrepancies, /discrepancies.csv
 ```
 
-Upload and start are [ADR 4](adr/0004-direct-upload-with-presigned-urls.md), the split and the batches [ADR 6](adr/0006-splitter-inside-the-worker.md), matching [ADR 7](adr/0007-reconciliation-rules.md), the browser side [ADR 10](adr/0010-web-app.md). On a laptop, 100,000 sales and their credits go from `start` to `reconciled` in about 2.5 seconds with one worker; matching itself takes a fraction of a second.
+Upload and start are [ADR 4](adr/0004-direct-upload-with-presigned-urls.md), the split and the batches [ADR 6](adr/0006-splitter-inside-the-worker.md), matching [ADR 7](adr/0007-reconciliation-rules.md), the browser side [ADR 10](adr/0010-web-app.md). On a laptop, 100,000 sales and their credits go from `start` to `reconciled` in about 2 seconds with one worker and 1.5 seconds with four; matching itself takes about 0.15 s. Killing a worker mid-job delays the job by the queue's 60 s visibility timeout and changes no number ([ADR 12](adr/0012-benchmark-and-crash-test.md)).
 
 ## Data model
 

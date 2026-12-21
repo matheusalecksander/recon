@@ -12,6 +12,7 @@
     "typecheck": "pnpm -r typecheck",
     "migrate": "pnpm --filter @recon/api migrate",
     "redrive": "pnpm --filter @recon/worker redrive",
+    "bench": "pnpm --filter @recon/bench bench",
     "generate": "node apps/generator/src/main.ts",
     "test": "vitest run --project unit",
     "test:integration": "vitest run --project integration"
